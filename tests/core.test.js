@@ -603,6 +603,87 @@ test('optional chat message announcer respects toggles, templates, cooldowns, an
   assert.equal(secondReply, false);
   await new Promise((r) => setTimeout(r, 30));
 
+  // Verify failed send does NOT lock cooldown, succeeding unlocks cooldown, and clearCooldowns resets it
+  let failNext = true;
+  const retryAnnouncer = new TwitchChatAnnouncer({
+    fetchFn: async (url, init) => {
+      if (String(url).includes('/helix/users')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: '999001' }] }) };
+      }
+      calls.push({ url: String(url), init });
+      if (failNext) {
+        return { ok: false, status: 500, json: async () => ({ message: 'Temporary error' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ data: [{ message_id: 'msg-retry', is_sent: true }] }) };
+    },
+    storage: storageAdapter,
+    minIntervalMs: 0,
+  });
+  retryAnnouncer.setAuth({
+    clientId: 'pub-client-123',
+    accessToken: 'tok-abc',
+    userId: '777001',
+    login: 'streamerbot',
+    expiresAt: Date.now() + 3600_000,
+  });
+
+  const failedFirst = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: 'commandBelowMin',
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: 'below:carol',
+    cooldownMs: 60_000,
+    vars: { user: 'Carol', min_watch: 5, watched: 1 },
+  });
+  assert.equal(failedFirst, true);
+  // Synchronous duplicate while first send is still in flight must be deduplicated
+  const dupWhileInFlight = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: 'commandBelowMin',
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: 'below:carol',
+    cooldownMs: 60_000,
+    vars: { user: 'Carol', min_watch: 5, watched: 1 },
+  });
+  assert.equal(dupWhileInFlight, false);
+
+  await new Promise((r) => setTimeout(r, 30));
+  failNext = false;
+  // Since the first attempt failed, retrying immediately must be allowed
+  const retryAfterFail = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: 'commandBelowMin',
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: 'below:carol',
+    cooldownMs: 60_000,
+    vars: { user: 'Carol', min_watch: 5, watched: 1 },
+  });
+  assert.equal(retryAfterFail, true);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Now that send succeeded, cooldown blocks duplicates until clearCooldowns('below:')
+  const blockedByCooldown = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: 'commandBelowMin',
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: 'below:carol',
+    cooldownMs: 60_000,
+    vars: { user: 'Carol', min_watch: 5, watched: 1 },
+  });
+  assert.equal(blockedByCooldown, false);
+
+  retryAnnouncer.clearCooldowns('below:');
+  const allowedAfterClear = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: 'commandBelowMin',
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: 'below:carol',
+    cooldownMs: 60_000,
+    vars: { user: 'Carol', min_watch: 5, watched: 1 },
+  });
+  assert.equal(allowedAfterClear, true);
+  await new Promise((r) => setTimeout(r, 30));
+
   // Verify URL chat announcer parameter round-trip without exposing tokens
   state.chatMessages.spinStart.enabled = true;
   state.chatMessages.spinStart.template = 'Rolling {category}!';

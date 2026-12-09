@@ -89,6 +89,8 @@ const els = {
   commandTriggerInput: document.getElementById('command-trigger-input'),
   commandMinWatchInput: document.getElementById('command-min-watch-input'),
   commandHideIneligibleCheckbox: document.getElementById('command-hide-ineligible-checkbox'),
+  commandReplyJoinedCheckbox: document.getElementById('command-reply-joined-checkbox'),
+  commandReplyBelowCheckbox: document.getElementById('command-reply-below-checkbox'),
   commandChatHint: document.getElementById('command-chat-hint'),
   chatAuthPill: document.getElementById('chat-auth-pill'),
   twitchClientIdInput: document.getElementById('twitch-client-id-input'),
@@ -360,12 +362,12 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
           announcedCommandUsers.add(evt.login);
         }
       } else if (!eligible) {
-        chatAnnouncer.enqueueOptional({
+        const queued = chatAnnouncer.enqueueOptional({
           channel: state.channel,
           messageId: 'commandBelowMin',
           chatMessagesConfig: state.chatMessages,
           cooldownKey: `below:${evt.login}`,
-          cooldownMs: 60_000,
+          cooldownMs: 10_000,
           vars: {
             user: evt.displayName,
             command: state.commandTrigger || '!join',
@@ -373,6 +375,13 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
             min_watch: minWatch,
           },
         });
+        if (!queued && state.chatMessages?.commandJoined?.enabled && !state.chatMessages?.commandBelowMin?.enabled) {
+          pushFeedItem({
+            category: 'command',
+            displayName: evt.displayName,
+            detail: 'Below min watch time — enable "Chat reply when below min time" to reply in chat',
+          });
+        }
       }
     }
   }
@@ -606,18 +615,23 @@ function renderChatAnnouncementsUI() {
   if (els.twitchSigninBtn) {
     els.twitchSigninBtn.textContent = signedIn ? 'Reconnect Twitch' : 'Sign In with Twitch';
   }
+  if (els.commandReplyJoinedCheckbox) {
+    els.commandReplyJoinedCheckbox.checked = Boolean(state.chatMessages?.commandJoined?.enabled);
+  }
+  if (els.commandReplyBelowCheckbox) {
+    els.commandReplyBelowCheckbox.checked = Boolean(state.chatMessages?.commandBelowMin?.enabled);
+  }
   if (els.commandChatHint) {
-    const cmdReplyOn = Boolean(
-      state.chatMessages?.commandJoined?.enabled || state.chatMessages?.commandBelowMin?.enabled,
-    );
-    if (!cmdReplyOn) {
+    const joinedOn = Boolean(state.chatMessages?.commandJoined?.enabled);
+    const belowOn = Boolean(state.chatMessages?.commandBelowMin?.enabled);
+    if (!joinedOn && !belowOn) {
       els.commandChatHint.textContent =
-        'Chat replies are off (enable "Eligible command entry" under Twitch Chat Messages below).';
+        'Chat replies are off (enable either option above to answer in chat).';
     } else if (!signedIn) {
       els.commandChatHint.textContent =
-        'Chat replies enabled — click Sign In with Twitch below to post in chat.';
+        'Chat reply enabled — click Sign In with Twitch below to post in chat.';
     } else {
-      els.commandChatHint.textContent = `Chat replies active as @${chatAnnouncer.auth.login || 'twitch_user'}.`;
+      els.commandChatHint.textContent = `Chat replies active as @${chatAnnouncer.auth.login || 'twitch_user'} (Joined: ${joinedOn ? 'ON' : 'OFF'} · Below min: ${belowOn ? 'ON' : 'OFF'}).`;
     }
   }
 
@@ -1045,6 +1059,7 @@ els.commandTriggerInput?.addEventListener('change', (event) => {
 els.commandMinWatchInput?.addEventListener('input', (event) => {
   const mins = Math.max(0, Math.round(Number(event.target.value) || 0));
   state.commandMinWatchMinutes = mins;
+  chatAnnouncer.clearCooldowns('below:');
   renderCategory('command');
   scheduleSave({ immediate: true });
   updateObsGeneratedUrl();
@@ -1053,6 +1068,19 @@ els.commandMinWatchInput?.addEventListener('input', (event) => {
 els.commandHideIneligibleCheckbox?.addEventListener('change', (event) => {
   state.commandHideIneligible = event.target.checked;
   renderCategory('command');
+  scheduleSave({ immediate: true });
+});
+
+els.commandReplyJoinedCheckbox?.addEventListener('change', (event) => {
+  state.chatMessages.commandJoined.enabled = event.target.checked;
+  renderChatAnnouncementsUI();
+  scheduleSave({ immediate: true });
+});
+
+els.commandReplyBelowCheckbox?.addEventListener('change', (event) => {
+  state.chatMessages.commandBelowMin.enabled = event.target.checked;
+  chatAnnouncer.clearCooldowns('below:');
+  renderChatAnnouncementsUI();
   scheduleSave({ immediate: true });
 });
 

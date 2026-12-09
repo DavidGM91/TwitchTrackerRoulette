@@ -336,6 +336,7 @@ export class TwitchChatAnnouncer {
     this.draining = false;
     this.lastSentAt = 0;
     this.cooldowns = new Map();
+    this.pendingCooldownKeys = new Set();
   }
 
   reloadAuth() {
@@ -408,7 +409,14 @@ export class TwitchChatAnnouncer {
   /**
    * Queue an optional chat message if that message type is enabled by the streamer.
    */
-  enqueueOptional({ channel, messageId, chatMessagesConfig, vars = {}, cooldownKey = '', cooldownMs = 0 }) {
+  enqueueOptional({
+    channel,
+    messageId,
+    chatMessagesConfig,
+    vars = {},
+    cooldownKey = '',
+    cooldownMs = 0,
+  }) {
     const rule = chatMessagesConfig?.[messageId];
     if (!rule?.enabled) return false;
     if (!this.isSignedIn()) return false;
@@ -417,10 +425,10 @@ export class TwitchChatAnnouncer {
     if (!cleanChannel) return false;
 
     if (cooldownKey && cooldownMs > 0) {
+      if (this.pendingCooldownKeys.has(cooldownKey)) return false;
       const now = Date.now();
       const until = this.cooldowns.get(cooldownKey) || 0;
       if (now < until) return false;
-      this.cooldowns.set(cooldownKey, now + cooldownMs);
     }
 
     const template = rule.template || CHAT_MESSAGE_DEFS[messageId]?.defaultTemplate || '';
@@ -428,11 +436,35 @@ export class TwitchChatAnnouncer {
     if (!message) return false;
 
     if (this.queue.length >= 12) {
-      this.queue.shift();
+      const dropped = this.queue.shift();
+      if (dropped?.cooldownKey) {
+        this.pendingCooldownKeys.delete(dropped.cooldownKey);
+      }
     }
-    this.queue.push({ channel: cleanChannel, message });
+    if (cooldownKey && cooldownMs > 0) {
+      this.pendingCooldownKeys.add(cooldownKey);
+    }
+    this.queue.push({ channel: cleanChannel, message, cooldownKey, cooldownMs });
     void this.#drainQueue();
     return true;
+  }
+
+  clearCooldowns(prefix = '') {
+    if (!prefix) {
+      this.cooldowns.clear();
+      this.pendingCooldownKeys.clear();
+      return;
+    }
+    for (const key of this.cooldowns.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cooldowns.delete(key);
+      }
+    }
+    for (const key of this.pendingCooldownKeys) {
+      if (key.startsWith(prefix)) {
+        this.pendingCooldownKeys.delete(key);
+      }
+    }
   }
 
   async sendImmediate(channel, rawMessage) {
@@ -493,9 +525,20 @@ export class TwitchChatAnnouncer {
         const item = this.queue.shift();
         if (!item) continue;
         try {
+          if (item.cooldownKey && item.cooldownMs > 0) {
+            const until = this.cooldowns.get(item.cooldownKey) || 0;
+            if (Date.now() < until) continue;
+          }
           await this.sendImmediate(item.channel, item.message);
+          if (item.cooldownKey && item.cooldownMs > 0) {
+            this.cooldowns.set(item.cooldownKey, Date.now() + item.cooldownMs);
+          }
         } catch (err) {
           this.onStatus({ ok: false, message: err.message });
+        } finally {
+          if (item.cooldownKey) {
+            this.pendingCooldownKeys.delete(item.cooldownKey);
+          }
         }
       }
     } finally {
