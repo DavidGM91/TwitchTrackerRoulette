@@ -208,8 +208,6 @@ export class TwitchEventTrackerParser {
     const commandEnabled = typeof options === 'object' ? options.commandEnabled !== false : false;
     const commandTrigger =
       typeof options === 'object' ? normalizeCommandTrigger(options.commandTrigger ?? '') : '';
-    const includeSubBadges =
-      typeof options === 'object' ? options.includeSubBadges !== false : false;
 
     if (!parsed) return [];
     this.#pruneExpired(now);
@@ -221,32 +219,6 @@ export class TwitchEventTrackerParser {
       const login = (tags.login || prefixLogin || '').toLowerCase();
       if (!login) return events;
       const displayName = tags['display-name'] || login;
-      const badges = parseIrcBadges(tags.badges);
-
-      // Active Founder ("firsts" emblem) or Subscriber (regular/Prime/gifted) badge detection
-      if (includeSubBadges) {
-        const isFounder = badges.has('founder');
-        const isSubscriber = badges.has('subscriber') || tags.subscriber === '1';
-        const hasPrimeBadge = badges.has('premium');
-        if (isFounder || isSubscriber) {
-          const badgeKind = isFounder
-            ? hasPrimeBadge
-              ? 'Founder & Prime emblem'
-              : 'Founder emblem'
-            : hasPrimeBadge
-              ? 'Subscriber emblem (Prime)'
-              : 'Subscriber emblem';
-          events.push({
-            category: 'subs',
-            login,
-            displayName,
-            amount: 1,
-            isAnonymous: false,
-            isBadgeSeed: true,
-            detail: badgeKind,
-          });
-        }
-      }
 
       // Bits / Cheer tracking
       if (tags.bits) {
@@ -302,19 +274,27 @@ export class TwitchEventTrackerParser {
       const rawLogin = (tags.login || prefixLogin || '').toLowerCase();
       const rawDisplay = tags['display-name'] || rawLogin;
 
-      // Individual subs, resubs, Prime subs, Founder subs, and paid upgrades
+      // Individual subs, resubs, Prime subs, Founder subs, extensions, and paid upgrades
       if (
         msgId === 'sub' ||
         msgId === 'resub' ||
+        msgId === 'founder' ||
+        msgId === 'extendsub' ||
         msgId === 'primepaidupgrade' ||
         msgId === 'giftpaidupgrade' ||
         msgId === 'anongiftpaidupgrade'
       ) {
         if (!rawLogin) return events;
         const badges = parseIrcBadges(tags.badges);
+        const badgeInfo = parseIrcBadges(tags['badge-info']);
         const subPlan = (tags['msg-param-sub-plan'] || '').trim();
+        const founderParam = (tags['msg-param-founder'] || '').trim().toLowerCase();
         const isPrime = /^prime$/i.test(subPlan) || msgId === 'primepaidupgrade';
-        const isFounder = badges.has('founder');
+        const isFounder =
+          msgId === 'founder' ||
+          badges.has('founder') ||
+          badgeInfo.has('founder') ||
+          (Boolean(founderParam) && founderParam !== '0' && founderParam !== 'false');
         const qualifiers = [];
         if (isPrime && msgId !== 'primepaidupgrade') qualifiers.push('Prime');
         if (isFounder) qualifiers.push('Founder');
@@ -323,11 +303,13 @@ export class TwitchEventTrackerParser {
         const baseLabel =
           msgId === 'resub'
             ? 'Resubscribed'
-            : msgId === 'primepaidupgrade'
-              ? 'Upgraded Prime sub'
-              : msgId === 'giftpaidupgrade' || msgId === 'anongiftpaidupgrade'
-                ? 'Upgraded gift sub'
-                : 'Subscribed';
+            : msgId === 'extendsub'
+              ? 'Extended sub'
+              : msgId === 'primepaidupgrade'
+                ? 'Upgraded Prime sub'
+                : msgId === 'giftpaidupgrade' || msgId === 'anongiftpaidupgrade'
+                  ? 'Upgraded gift sub'
+                  : 'Subscribed';
         events.push({
           category: 'subs',
           login: rawLogin,
@@ -530,7 +512,6 @@ export class TwitchIrcClient {
     onNotice,
     onRoomId,
     getCommandOptions,
-    getSubTrackingOptions,
   } = {}) {
     this.onStatus = onStatus ?? (() => {});
     this.onEvent = onEvent ?? (() => {});
@@ -539,8 +520,6 @@ export class TwitchIrcClient {
     this.onRoomId = onRoomId ?? (() => {});
     this.getCommandOptions =
       getCommandOptions ?? (() => ({ commandEnabled: true, commandTrigger: '!join' }));
-    this.getSubTrackingOptions =
-      getSubTrackingOptions ?? (() => ({ includeSubBadges: true }));
     this.ws = null;
     this.channel = '';
     this.manualDisconnect = false;
@@ -714,11 +693,9 @@ export class TwitchIrcClient {
     }
 
     const cmdOpts = this.getCommandOptions?.() ?? {};
-    const subOpts = this.getSubTrackingOptions?.() ?? {};
     const events = this.parser.extractEvents(parsed, {
       commandEnabled: cmdOpts.commandEnabled !== false,
       commandTrigger: cmdOpts.commandTrigger ?? '!join',
-      includeSubBadges: subOpts.includeSubBadges !== false,
     });
     for (const evt of events) {
       this.onEvent(evt);

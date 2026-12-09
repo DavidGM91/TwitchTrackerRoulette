@@ -6,7 +6,6 @@ import {
   CHAT_MESSAGE_IDS,
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
-  applySubEventWithBadgeDedup,
   applyTrackedAmount,
   encodeChatMessagesUrlParam,
   encodeUrlSnapshotEntries,
@@ -81,7 +80,6 @@ const els = {
   overlayHudChannel: document.getElementById('overlay-hud-channel'),
   overlayHudStatus: document.getElementById('overlay-hud-status'),
   eventFeed: document.getElementById('event-feed'),
-  includeSubBadgesCheckbox: document.getElementById('include-sub-badges-checkbox'),
   includeAnonCheckbox: document.getElementById('include-anon-checkbox'),
   copyFormatSelect: document.getElementById('copy-format-select'),
   ignoredUsersInput: document.getElementById('ignored-users-input'),
@@ -123,7 +121,6 @@ const els = {
 
 const feedItems = [];
 const announcedCommandUsers = new Set();
-const badgeSeededSubs = new Set();
 let saveTimer = null;
 let pendingResetTarget = null;
 let copyFormat = 'amounts';
@@ -306,15 +303,7 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
     return;
   }
 
-  let subOutcome = 'applied';
-  if (evt.category === 'subs') {
-    subOutcome = applySubEventWithBadgeDedup(state, evt, badgeSeededSubs);
-    if (subOutcome === 'ignored') {
-      return;
-    }
-  } else {
-    applyTrackedAmount(state, evt);
-  }
+  applyTrackedAmount(state, evt);
 
   pushFeedItem(evt, { simulated });
   if (!evt.isAnonymous && !simulated) {
@@ -324,9 +313,9 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
   if (evt.category === 'viewtime') {
     renderCategory('command');
   }
-  scheduleSave({ immediate: evt.category !== 'chat' && evt.category !== 'viewtime' && !evt.isBadgeSeed });
+  scheduleSave({ immediate: evt.category !== 'chat' && evt.category !== 'viewtime' });
 
-  // Dispatch optional streamer-selected Twitch chat messages (skip offline simulations & badge seeds)
+  // Dispatch optional streamer-selected Twitch chat messages (skip offline simulations)
   if (!simulated) {
     if (evt.category === 'command') {
       const reply = resolveCommandChatReply({
@@ -364,7 +353,7 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
         }
       }
     } else if (state.channel && chatAnnouncer.isSignedIn()) {
-      if (evt.category === 'subs' && !evt.isBadgeSeed) {
+      if (evt.category === 'subs') {
         chatAnnouncer.enqueueOptional({
           channel: state.channel,
           messageId: 'subThanks',
@@ -578,8 +567,6 @@ function renderCategory(categoryId) {
           announcedCommandUsers.delete(entry.login);
           chatAnnouncer.clearCooldowns(`already:${entry.login}`);
           chatAnnouncer.clearCooldowns(`below:${entry.login}`);
-        } else if (categoryId === 'subs') {
-          badgeSeededSubs.delete(entry.login);
         }
         renderCategory(categoryId);
         scheduleSave({ immediate: true });
@@ -688,9 +675,6 @@ function renderChatAnnouncementsUI() {
 function renderControlState() {
   els.channelInput.value = state.channel;
   els.themeToggleBtn.textContent = THEME_LABELS[state.theme] || THEME_LABELS.auto;
-  if (els.includeSubBadgesCheckbox) {
-    els.includeSubBadgesCheckbox.checked = state.includeSubBadges !== false;
-  }
   els.includeAnonCheckbox.checked = Boolean(state.includeAnonymous);
   els.ignoredUsersInput.value = state.ignoredUsers.join(', ');
   if (els.commandEnabledCheckbox) {
@@ -720,9 +704,6 @@ const irc = new TwitchIrcClient({
   getCommandOptions: () => ({
     commandEnabled: state.commandEnabled !== false,
     commandTrigger: state.commandTrigger || '!join',
-  }),
-  getSubTrackingOptions: () => ({
-    includeSubBadges: state.includeSubBadges !== false,
   }),
   onStatus: ({ state: connState, channel, message }) => {
     els.connectionStatus.dataset.state = connState;
@@ -991,7 +972,6 @@ els.resetDialog.addEventListener('close', () => {
     announcedCommandUsers.clear();
     chatAnnouncer.clearCooldowns('already:');
     chatAnnouncer.clearCooldowns('below:');
-    badgeSeededSubs.clear();
     feedItems.length = 0;
     renderEventFeed();
     announcePolite(els.srAnnouncer, 'All tracked categories have been reset.');
@@ -1002,8 +982,6 @@ els.resetDialog.addEventListener('close', () => {
       announcedCommandUsers.clear();
       chatAnnouncer.clearCooldowns('already:');
       chatAnnouncer.clearCooldowns('below:');
-    } else if (pendingResetTarget === 'subs') {
-      badgeSeededSubs.clear();
     }
     announcePolite(els.srAnnouncer, `${label} has been reset.`);
   }
@@ -1023,11 +1001,6 @@ els.themeToggleBtn.addEventListener('click', () => {
 });
 
 // Options & copy format
-els.includeSubBadgesCheckbox?.addEventListener('change', (event) => {
-  state.includeSubBadges = event.target.checked;
-  scheduleSave({ immediate: true });
-});
-
 els.includeAnonCheckbox.addEventListener('change', (event) => {
   state.includeAnonymous = event.target.checked;
   scheduleSave({ immediate: true });
@@ -1214,8 +1187,7 @@ for (const btn of document.querySelectorAll('[data-sim]')) {
           displayName: who,
           amount: 1,
           isAnonymous: false,
-          isBadgeSeed: true,
-          detail: 'Founder emblem',
+          detail: 'Subscribed (Founder)',
         },
         { simulated: true },
       );

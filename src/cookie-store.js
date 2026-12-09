@@ -143,7 +143,6 @@ export function createDefaultState() {
     theme: 'auto',
     sound: true,
     includeAnonymous: false,
-    includeSubBadges: true,
     ignoredUsers: [],
     commandEnabled: true,
     commandTrigger: '!join',
@@ -301,7 +300,6 @@ export function serializeStateToCookieValues(state) {
         th: state.theme || 'auto',
         snd: state.sound !== false ? 1 : 0,
         ia: state.includeAnonymous ? 1 : 0,
-        isb: state.includeSubBadges !== false ? 1 : 0,
         ig: Array.isArray(state.ignoredUsers) ? state.ignoredUsers.slice(0, 30) : [],
         cmdOn: state.commandEnabled !== false ? 1 : 0,
         cmd: normalizeCommandTrigger(state.commandTrigger ?? '!join'),
@@ -394,7 +392,6 @@ export function deserializeStateFromCookieMap(cookieMap) {
     base.theme = cfg.th === 'dark' || cfg.th === 'light' ? cfg.th : 'auto';
     base.sound = cfg.snd !== 0;
     base.includeAnonymous = cfg.ia === 1;
-    base.includeSubBadges = cfg.isb !== 0;
     base.ignoredUsers = Array.isArray(cfg.ig)
       ? cfg.ig.filter((u) => typeof u === 'string' && u.trim()).map((u) => u.trim().toLowerCase())
       : [];
@@ -851,37 +848,6 @@ export function decodeChatMessagesUrlParam(encoded) {
     }
   }
   return out;
-}
-
-export function applySubEventWithBadgeDedup(state, evt, badgeSeededSubs) {
-  if (!evt || evt.category !== 'subs' || !evt.login) return 'ignored';
-  const cleanLogin = evt.login.toLowerCase();
-  const bucket = state.categories?.subs;
-  if (!bucket) return 'ignored';
-
-  if (evt.isBadgeSeed) {
-    if (bucket[cleanLogin]) {
-      if (evt.displayName && evt.displayName !== cleanLogin) {
-        bucket[cleanLogin].displayName = evt.displayName;
-      }
-      return 'ignored';
-    }
-    applyTrackedAmount(state, evt);
-    badgeSeededSubs?.add(cleanLogin);
-    return 'seeded';
-  }
-
-  // Convert a previous badge seed into an official sub/resub without double-counting 1 -> 2
-  if (!evt.isGift && badgeSeededSubs?.has(cleanLogin)) {
-    badgeSeededSubs.delete(cleanLogin);
-    if (bucket[cleanLogin] && evt.displayName && evt.displayName !== cleanLogin) {
-      bucket[cleanLogin].displayName = evt.displayName;
-    }
-    return 'converted';
-  }
-
-  applyTrackedAmount(state, evt);
-  return 'applied';
 }
 
 export function applyTrackedAmount(state, { category, login, displayName, amount }) {

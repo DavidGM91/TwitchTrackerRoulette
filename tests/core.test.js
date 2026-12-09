@@ -5,7 +5,6 @@ import { decodeCompactPayload, encodeCompactPayload } from '../src/compression.j
 import {
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
-  applySubEventWithBadgeDedup,
   applyTrackedAmount,
   createDefaultState,
   decodeChatMessagesUrlParam,
@@ -268,59 +267,32 @@ test('Twitch IRC parser tracks subs, gift bombs without double counting, bits, a
   assert.equal(founderEvents.length, 1);
   assert.equal(founderEvents[0].detail, 'Resubscribed (Prime · Founder)');
 
-  // PRIVMSG badge seeding: Founder emblem & Subscriber+Prime emblem seed once, standalone premium does NOT
+  // Founder identified via badge-info=founder/... without founder badge in badges=
+  const founderBadgeInfoSub = parseIrcLine(
+    '@badge-info=founder/3;badges=subscriber/12;display-name=FirstSupporter;login=firstsupporter;msg-id=sub;msg-param-sub-plan=1000 :tmi.twitch.tv USERNOTICE #test',
+  );
+  const founderBadgeInfoEvents = parser.extractEvents(founderBadgeInfoSub);
+  assert.equal(founderBadgeInfoEvents.length, 1);
+  assert.equal(founderBadgeInfoEvents[0].detail, 'Subscribed (Founder)');
+
+  // Extended sub & Prime paid upgrade USERNOTICE
+  const extendSub = parseIrcLine(
+    '@badges=founder/0;display-name=ExtendUser;login=extenduser;msg-id=extendsub;msg-param-sub-plan=1000 :tmi.twitch.tv USERNOTICE #test',
+  );
+  assert.equal(parser.extractEvents(extendSub)[0]?.detail, 'Extended sub (Founder)');
+
+  const primeUpgrade = parseIrcLine(
+    '@badges=subscriber/3,premium/1;display-name=UpgradePrime;login=upgradeprime;msg-id=primepaidupgrade;msg-param-sub-plan=1000 :tmi.twitch.tv USERNOTICE #test',
+  );
+  assert.equal(parser.extractEvents(primeUpgrade)[0]?.detail, 'Upgraded Prime sub');
+
+  // Chatters speaking in PRIVMSG with Founder/Sub/Prime badges MUST NOT be added to Subs
   const founderChat = parseIrcLine(
-    '@badges=founder/0;display-name=FounderUser :founderuser!founderuser@founderuser.tmi.twitch.tv PRIVMSG #test :hello!',
+    '@badges=founder/0,subscriber/12,premium/1;subscriber=1;display-name=FounderUser :founderuser!founderuser@founderuser.tmi.twitch.tv PRIVMSG #test :hello!',
   );
-  const founderChatEvts = parser.extractEvents(founderChat, { includeSubBadges: true });
-  const founderSeed = founderChatEvts.find((e) => e.category === 'subs');
-  assert.ok(founderSeed && founderSeed.isBadgeSeed);
-  assert.equal(founderSeed.detail, 'Founder emblem');
-
-  const primeChat = parseIrcLine(
-    '@badges=subscriber/3,premium/1;subscriber=1;display-name=PrimeChatter :primechatter!primechatter@primechatter.tmi.twitch.tv PRIVMSG #test :hi',
-  );
-  const primeChatSeed = parser
-    .extractEvents(primeChat, { includeSubBadges: true })
-    .find((e) => e.category === 'subs');
-  assert.ok(primeChatSeed && primeChatSeed.isBadgeSeed);
-  assert.equal(primeChatSeed.detail, 'Subscriber emblem (Prime)');
-
-  // Unsubscribed user with only global Prime Gaming badge must NOT be added to Subs
-  const nonSubPrime = parseIrcLine(
-    '@badges=premium/1;subscriber=0;display-name=NonSub :nonsub!nonsub@nonsub.tmi.twitch.tv PRIVMSG #test :hi',
-  );
-  assert.equal(
-    parser.extractEvents(nonSubPrime, { includeSubBadges: true }).some((e) => e.category === 'subs'),
-    false,
-  );
-
-  // Deduplication: badge seed -> chat again (stays 1) -> official resub (stays 1) -> gift 5 (becomes 6)
-  const dedupState = createDefaultState();
-  const seededSet = new Set();
-  assert.equal(applySubEventWithBadgeDedup(dedupState, founderSeed, seededSet), 'seeded');
-  assert.equal(applySubEventWithBadgeDedup(dedupState, founderSeed, seededSet), 'ignored');
-  assert.equal(dedupState.categories.subs.founderuser.amount, 1);
-
-  assert.equal(
-    applySubEventWithBadgeDedup(
-      dedupState,
-      { category: 'subs', login: 'founderuser', displayName: 'FounderUser', amount: 1 },
-      seededSet,
-    ),
-    'converted',
-  );
-  assert.equal(dedupState.categories.subs.founderuser.amount, 1);
-
-  assert.equal(
-    applySubEventWithBadgeDedup(
-      dedupState,
-      { category: 'subs', login: 'founderuser', displayName: 'FounderUser', amount: 5, isGift: true },
-      seededSet,
-    ),
-    'applied',
-  );
-  assert.equal(dedupState.categories.subs.founderuser.amount, 6);
+  const founderChatEvts = parser.extractEvents(founderChat);
+  assert.equal(founderChatEvts.some((e) => e.category === 'subs'), false);
+  assert.equal(founderChatEvts.some((e) => e.category === 'chat'), true);
 });
 
 test('roulette weighted vs equal selection and slice layout behave deterministically', () => {
