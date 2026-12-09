@@ -232,9 +232,11 @@ export class TwitchEventTrackerParser {
         });
       }
 
-      // Chat command entry tracking (e.g. !join)
+      // Chat command entry tracking (e.g. !join), stripping invisible Twitch/7TV anti-duplicate chars
       if (commandEnabled && commandTrigger) {
-        const cleaned = stripCtcpAction(trailing).trim();
+        const cleaned = stripCtcpAction(trailing)
+          .replace(/[\u200B-\u200D\uFEFF\u034F\u{E0000}-\u{E007F}]/gu, '')
+          .trim();
         const firstToken = cleaned.split(/\s+/)[0]?.toLowerCase() || '';
         if (firstToken === commandTrigger) {
           events.push({

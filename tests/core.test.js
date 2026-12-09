@@ -367,6 +367,16 @@ test('chat command (!join) parsing, deduplication, and minimum watch time filter
   });
   assert.ok(joinEvents.some((e) => e.category === 'command' && e.login === 'alice'));
 
+  // Must match even with Twitch/7TV anti-duplicate invisible characters appended
+  const hiddenCharMsg = parseIrcLine(
+    '@display-name=Alice :alice!alice@alice.tmi.twitch.tv PRIVMSG #test :!join\u{E0000}',
+  );
+  const hiddenCharEvents = parser.extractEvents(hiddenCharMsg, {
+    commandEnabled: true,
+    commandTrigger: '!join',
+  });
+  assert.ok(hiddenCharEvents.some((e) => e.category === 'command' && e.login === 'alice'));
+
   // Must not match unrelated prefix commands like !joinery
   const nonMatchMsg = parseIrcLine(
     '@display-name=Bob :bob!bob@bob.tmi.twitch.tv PRIVMSG #test :!joinery rocks',

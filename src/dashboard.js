@@ -87,6 +87,7 @@ const els = {
   commandTriggerInput: document.getElementById('command-trigger-input'),
   commandMinWatchInput: document.getElementById('command-min-watch-input'),
   commandHideIneligibleCheckbox: document.getElementById('command-hide-ineligible-checkbox'),
+  commandChatHint: document.getElementById('command-chat-hint'),
   chatAuthPill: document.getElementById('chat-auth-pill'),
   twitchClientIdInput: document.getElementById('twitch-client-id-input'),
   oauthRedirectUriDisplay: document.getElementById('oauth-redirect-uri-display'),
@@ -118,6 +119,7 @@ const els = {
 };
 
 const feedItems = [];
+const announcedCommandUsers = new Set();
 let saveTimer = null;
 let pendingResetTarget = null;
 let copyFormat = 'amounts';
@@ -138,6 +140,9 @@ const chatAnnouncer = new TwitchChatAnnouncer({
   onStatus: ({ ok, message }) => {
     if (els.chatAuthStatus) {
       els.chatAuthStatus.textContent = ok ? `Chat message status: ${message}` : `Chat send error: ${message}`;
+    }
+    if (!ok) {
+      pushFeedItem({ category: 'command', displayName: 'Twitch Chat', detail: `Send failed: ${message}` });
     }
   },
 });
@@ -285,9 +290,6 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
     return;
   }
 
-  const wasCommandRegistered =
-    evt.category === 'command' && Boolean(state.categories.command[evt.login]);
-
   applyTrackedAmount(state, evt);
 
   pushFeedItem(evt, { simulated });
@@ -300,13 +302,8 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
   }
   scheduleSave({ immediate: evt.category !== 'chat' && evt.category !== 'viewtime' });
 
-  // Dispatch optional streamer-selected Twitch chat messages (skip offline simulations & self-messages)
+  // Dispatch optional streamer-selected Twitch chat messages (skip offline simulations)
   if (!simulated && state.channel && chatAnnouncer.isSignedIn()) {
-    const selfLogin = chatAnnouncer.auth?.login;
-    if (selfLogin && selfLogin === evt.login) {
-      return;
-    }
-
     if (evt.category === 'subs') {
       chatAnnouncer.enqueueOptional({
         channel: state.channel,
@@ -335,8 +332,8 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
       const minWatch = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
       const eligible = watchSec >= minWatch * 60;
 
-      if (eligible && !wasCommandRegistered) {
-        chatAnnouncer.enqueueOptional({
+      if (eligible && !announcedCommandUsers.has(evt.login)) {
+        const queued = chatAnnouncer.enqueueOptional({
           channel: state.channel,
           messageId: 'commandJoined',
           chatMessagesConfig: state.chatMessages,
@@ -348,6 +345,9 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
             category: 'Chat Command',
           },
         });
+        if (queued) {
+          announcedCommandUsers.add(evt.login);
+        }
       } else if (!eligible) {
         chatAnnouncer.enqueueOptional({
           channel: state.channel,
@@ -550,6 +550,9 @@ function renderCategory(categoryId) {
       removeBtn.setAttribute('aria-label', `Remove ${entry.displayName} from ${meta.label}`);
       removeBtn.addEventListener('click', () => {
         delete state.categories[categoryId][entry.login];
+        if (categoryId === 'command') {
+          announcedCommandUsers.delete(entry.login);
+        }
         renderCategory(categoryId);
         scheduleSave({ immediate: true });
         announcePolite(els.srAnnouncer, `Removed ${entry.displayName} from ${meta.label}.`);
@@ -589,6 +592,20 @@ function renderChatAnnouncementsUI() {
   }
   if (els.twitchSigninBtn) {
     els.twitchSigninBtn.textContent = signedIn ? 'Reconnect Twitch' : 'Sign In with Twitch';
+  }
+  if (els.commandChatHint) {
+    const cmdReplyOn = Boolean(
+      state.chatMessages?.commandJoined?.enabled || state.chatMessages?.commandBelowMin?.enabled,
+    );
+    if (!cmdReplyOn) {
+      els.commandChatHint.textContent =
+        'Chat replies are off (enable "Eligible command entry" under Twitch Chat Messages below).';
+    } else if (!signedIn) {
+      els.commandChatHint.textContent =
+        'Chat replies enabled — click Sign In with Twitch below to post in chat.';
+    } else {
+      els.commandChatHint.textContent = `Chat replies active as @${chatAnnouncer.auth.login || 'twitch_user'}.`;
+    }
   }
 
   if (!els.chatMessagesList) return;
@@ -933,12 +950,16 @@ els.resetDialog.addEventListener('close', () => {
 
   if (pendingResetTarget === 'all') {
     state.categories = { subs: {}, bits: {}, chat: {}, viewtime: {}, command: {} };
+    announcedCommandUsers.clear();
     feedItems.length = 0;
     renderEventFeed();
     announcePolite(els.srAnnouncer, 'All tracked categories have been reset.');
   } else if (CATEGORY_IDS.includes(pendingResetTarget)) {
     const label = CATEGORY_META[pendingResetTarget].label;
     state.categories[pendingResetTarget] = {};
+    if (pendingResetTarget === 'command') {
+      announcedCommandUsers.clear();
+    }
     announcePolite(els.srAnnouncer, `${label} has been reset.`);
   }
 
@@ -988,6 +1009,7 @@ els.commandTriggerInput?.addEventListener('change', (event) => {
   const cleanCmd = normalizeCommandTrigger(event.target.value) || '!join';
   state.commandTrigger = cleanCmd;
   event.target.value = cleanCmd;
+  announcedCommandUsers.clear();
   renderCategory('command');
   scheduleSave({ immediate: true });
   updateObsGeneratedUrl();
@@ -1047,10 +1069,11 @@ els.twitchTestMsgBtn?.addEventListener('click', async () => {
 });
 
 els.chatMessagesList?.addEventListener('change', (event) => {
-  const check = event.target.closest?.('input[data-msg-enable]');
+    const check = event.target.closest?.('input[data-msg-enable]');
   if (check) {
     const id = check.dataset.msgEnable;
     state.chatMessages[id].enabled = check.checked;
+    renderChatAnnouncementsUI();
     renderAllCategories();
     updateObsGeneratedUrl();
     scheduleSave({ immediate: true });
