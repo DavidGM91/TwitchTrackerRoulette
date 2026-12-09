@@ -804,6 +804,46 @@ export function decodeUrlSnapshotEntries(encoded) {
   return map;
 }
 
+/**
+ * Encode roulette-relevant chat announcer state (spinStart, spinWinner toggles & templates)
+ * for safe transfer in OBS overlay URLs (no auth tokens or secrets).
+ */
+export function encodeChatMessagesUrlParam(chatMessages) {
+  if (!chatMessages || typeof chatMessages !== 'object') return '';
+  const payload = {};
+  for (const id of ['spinStart', 'spinWinner']) {
+    const entry = chatMessages[id];
+    if (!entry) continue;
+    const enabled = entry.enabled === true;
+    const defTpl = CHAT_MESSAGE_DEFS[id].defaultTemplate;
+    const customTpl =
+      typeof entry.template === 'string' && entry.template.trim() && entry.template !== defTpl
+        ? entry.template.trim().slice(0, 300)
+        : '';
+    if (enabled || customTpl) {
+      payload[id] = customTpl ? [enabled ? 1 : 0, customTpl] : [enabled ? 1 : 0];
+    }
+  }
+  if (Object.keys(payload).length === 0) return '';
+  return encodeCompactPayload(JSON.stringify(payload));
+}
+
+export function decodeChatMessagesUrlParam(encoded) {
+  if (!encoded || typeof encoded !== 'string') return null;
+  const parsed = JSON.parse(decodeCompactPayload(encoded));
+  if (!parsed || typeof parsed !== 'object') return null;
+  const out = createDefaultChatMessagesConfig();
+  for (const id of ['spinStart', 'spinWinner']) {
+    const tuple = parsed[id];
+    if (!Array.isArray(tuple)) continue;
+    out[id].enabled = tuple[0] === 1;
+    if (typeof tuple[1] === 'string' && tuple[1].trim()) {
+      out[id].template = tuple[1].trim().slice(0, 300);
+    }
+  }
+  return out;
+}
+
 export function applyTrackedAmount(state, { category, login, displayName, amount }) {
   if (!state?.categories?.[category] || !login || !Number.isFinite(amount) || amount <= 0) {
     return false;

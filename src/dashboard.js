@@ -7,6 +7,7 @@ import {
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
   applyTrackedAmount,
+  encodeChatMessagesUrlParam,
   encodeUrlSnapshotEntries,
   encodeUrlSnapshotFromParticipants,
   formatCategoryAmount,
@@ -431,7 +432,7 @@ function renderCategory(categoryId) {
   }
   rollLink.href = rollUrl.toString();
 
-  // Keep OBS-only Roulette URL synced with direct data snapshot in query string
+  // Keep OBS-only Roulette URL synced with direct data snapshot and chat message config in query string
   const obsUrl = new URL('./roulette.html', window.location.href);
   obsUrl.searchParams.set('overlay', '1');
   obsUrl.searchParams.set('bg', 'transparent');
@@ -439,6 +440,12 @@ function renderCategory(categoryId) {
   obsUrl.searchParams.set('weighted', weighted ? '1' : '0');
   if (state.channel) {
     obsUrl.searchParams.set('channel', state.channel);
+    const knownRoomId = chatAnnouncer.broadcasterIds.get(state.channel);
+    if (knownRoomId) obsUrl.searchParams.set('roomId', knownRoomId);
+  }
+  const encodedChatCfg = encodeChatMessagesUrlParam(state.chatMessages);
+  if (encodedChatCfg) {
+    obsUrl.searchParams.set('cm', encodedChatCfg);
   }
   if (isCommand) {
     if (state.commandTrigger) obsUrl.searchParams.set('cmd', state.commandTrigger);
@@ -707,7 +714,12 @@ const irc = new TwitchIrcClient({
     }
   },
   onRoomId: (ch, roomId) => {
+    const hadId = chatAnnouncer.broadcasterIds.has(ch);
     chatAnnouncer.rememberRoomId(ch, roomId);
+    if (!hadId) {
+      renderAllCategories();
+      updateObsGeneratedUrl();
+    }
   },
   onEvent: (evt) => handleTrackedEvent(evt),
   onNotice: ({ message }) => {
@@ -1039,6 +1051,8 @@ els.chatMessagesList?.addEventListener('change', (event) => {
   if (check) {
     const id = check.dataset.msgEnable;
     state.chatMessages[id].enabled = check.checked;
+    renderAllCategories();
+    updateObsGeneratedUrl();
     scheduleSave({ immediate: true });
     return;
   }
@@ -1047,6 +1061,8 @@ els.chatMessagesList?.addEventListener('change', (event) => {
     const id = input.dataset.msgTemplate;
     state.chatMessages[id].template = input.value.trim() || CHAT_MESSAGE_DEFS[id].defaultTemplate;
     input.value = state.chatMessages[id].template;
+    renderAllCategories();
+    updateObsGeneratedUrl();
     scheduleSave({ immediate: true });
   }
 });
@@ -1057,18 +1073,24 @@ els.chatMessagesList?.addEventListener('click', (event) => {
   const id = btn.dataset.msgReset;
   state.chatMessages[id].template = CHAT_MESSAGE_DEFS[id].defaultTemplate;
   renderChatAnnouncementsUI();
+  renderAllCategories();
+  updateObsGeneratedUrl();
   scheduleSave({ immediate: true });
 });
 
 els.enableAllMsgsBtn?.addEventListener('click', () => {
   for (const id of CHAT_MESSAGE_IDS) state.chatMessages[id].enabled = true;
   renderChatAnnouncementsUI();
+  renderAllCategories();
+  updateObsGeneratedUrl();
   scheduleSave({ immediate: true });
 });
 
 els.disableAllMsgsBtn?.addEventListener('click', () => {
   for (const id of CHAT_MESSAGE_IDS) state.chatMessages[id].enabled = false;
   renderChatAnnouncementsUI();
+  renderAllCategories();
+  updateObsGeneratedUrl();
   scheduleSave({ immediate: true });
 });
 
@@ -1221,12 +1243,18 @@ function updateObsGeneratedUrl() {
   const cleanChannel = normalizeChannelName(els.obsChannelInput.value || state.channel);
   if (cleanChannel) {
     url.searchParams.set('channel', cleanChannel);
+    const knownRoomId = chatAnnouncer.broadcasterIds.get(cleanChannel);
+    if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
   }
 
   if (isRoulette) {
     const cat = els.obsCategorySelect.value;
     url.searchParams.set('category', cat);
     url.searchParams.set('weighted', els.obsWeightSelect.value);
+    const encodedChatCfg = encodeChatMessagesUrlParam(state.chatMessages);
+    if (encodedChatCfg) {
+      url.searchParams.set('cm', encodedChatCfg);
+    }
     if (cat === 'command') {
       if (state.commandTrigger) url.searchParams.set('cmd', state.commandTrigger);
       if (state.commandMinWatchMinutes > 0) {

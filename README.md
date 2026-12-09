@@ -35,7 +35,7 @@ A static, zero-build-step web app (ready for **GitHub Pages**) that connects to 
 3. In OBS Studio or Streamlabs Desktop, add a **Browser** source and paste the URL.
    - Right-click the Browser source → **Interact** to click the **ROLL** button in the middle of the wheel directly inside OBS.
    - Check **Control audio via OBS** in Browser source properties if you want wheel ticks and win fanfare routed to your stream mixer.
-   - If you run the tracker dashboard in an external browser (e.g. Chrome) instead of an OBS Custom Dock, check **Embed current entries in URL** before copying the OBS URL, or set the channel name in the OBS URL so OBS connects directly to Twitch chat.
+   - If you run the tracker dashboard in an external browser (e.g. Chrome) instead of an OBS Custom Dock, keep **Transfer current entries directly in URL** checked (or use **Copy OBS URL** on any category card)—this transfers entries plus your `spinStart`/`spinWinner` chat announcement settings (`&cm=...`) and `roomId` without ever placing OAuth tokens in the URL. To post chat announcements from an OBS Browser Source, add the tracker URL once as an **OBS Custom Browser Dock** and click **Sign In with Twitch** inside OBS so OBS Browser Sources share that local session.
 
 ## Local Development & Tests
 

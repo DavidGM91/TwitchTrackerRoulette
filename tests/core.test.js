@@ -3,13 +3,14 @@ import test from 'node:test';
 
 import { decodeCompactPayload, encodeCompactPayload } from '../src/compression.js';
 import {
-  DEFAULT_CHANNEL,
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
   applyTrackedAmount,
   createDefaultState,
+  decodeChatMessagesUrlParam,
   decodeUrlSnapshotEntries,
   deserializeStateFromCookieMap,
+  encodeChatMessagesUrlParam,
   encodeUrlSnapshotEntries,
   formatCategoryAmount,
   formatCategoryClipboardList,
@@ -88,7 +89,6 @@ test('compression round-trips ASCII, JSON, and multi-byte emoji/CJK strings', ()
 });
 
 test('channel normalization accepts handles, URLs, and rejects invalid usernames', () => {
-  assert.equal(DEFAULT_CHANNEL, 'nateacuiki');
   assert.equal(normalizeChannelName('NateAcuiki'), 'nateacuiki');
   assert.equal(normalizeChannelName('  @Ninja '), 'ninja');
   assert.equal(normalizeChannelName('#pokimane'), 'pokimane');
@@ -111,7 +111,8 @@ test('cookie store round-trips state, cleans stale chunks, and enforces safe hea
     assert.equal(getDirectoryCookiePath('/TwitchTrackerRoulette/index.html'), '/TwitchTrackerRoulette/');
 
     const state = createDefaultState();
-    assert.equal(state.channel, 'nateacuiki');
+    assert.equal(state.channel, '');
+    state.channel = 'nateacuiki';
     state.weighted.bits = false;
     state.categories.subs.alice = { login: 'alice', displayName: 'Alice', amount: 4 };
     state.categories.bits.bob = { login: 'bob', displayName: 'Bob', amount: 1500 };
@@ -520,4 +521,15 @@ test('optional chat message announcer respects toggles, templates, cooldowns, an
   assert.equal(firstReply, true);
   assert.equal(secondReply, false);
   await new Promise((r) => setTimeout(r, 30));
+
+  // Verify URL chat announcer parameter round-trip without exposing tokens
+  state.chatMessages.spinStart.enabled = true;
+  state.chatMessages.spinStart.template = 'Rolling {category}!';
+  const encodedCm = encodeChatMessagesUrlParam(state.chatMessages);
+  assert.ok(encodedCm.length > 0);
+  const decodedCm = decodeChatMessagesUrlParam(encodedCm);
+  assert.equal(decodedCm.spinStart.enabled, true);
+  assert.equal(decodedCm.spinStart.template, 'Rolling {category}!');
+  assert.equal(decodedCm.spinWinner.enabled, true);
+  assert.equal(decodedCm.subThanks.enabled, false);
 });

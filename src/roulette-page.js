@@ -3,7 +3,9 @@ import {
   CATEGORY_META,
   TrackerCookieStore,
   applyTrackedAmount,
+  decodeChatMessagesUrlParam,
   decodeUrlSnapshotEntries,
+  encodeChatMessagesUrlParam,
   encodeUrlSnapshotEntries,
   encodeUrlSnapshotFromParticipants,
   formatCategoryAmount,
@@ -47,6 +49,19 @@ if (urlOptions.dataSnapshot) {
   }
 }
 
+// Optional ?cm=... chat message settings transfer (spinStart/spinWinner flags & templates)
+let urlChatMessagesOverride = null;
+if (urlOptions.chatMessagesParam) {
+  try {
+    urlChatMessagesOverride = decodeChatMessagesUrlParam(urlOptions.chatMessagesParam);
+    if (urlChatMessagesOverride) {
+      state.chatMessages = { ...state.chatMessages, ...urlChatMessagesOverride };
+    }
+  } catch {
+    urlChatMessagesOverride = null;
+  }
+}
+
 applyTheme(state.theme);
 applyOverlayDocumentState(urlOptions);
 initCopyButtons();
@@ -77,6 +92,18 @@ const sfx = new RouletteSoundEffects();
 sfx.setEnabled(urlOptions.sound !== null ? urlOptions.sound : state.sound !== false);
 
 const chatAnnouncer = new TwitchChatAnnouncer();
+if (urlOptions.roomId) {
+  chatAnnouncer.rememberRoomId(urlOptions.channel || state.channel, urlOptions.roomId);
+}
+
+// React immediately if the user signs in on an OBS Custom Browser Dock sharing localStorage
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (!event.key || event.key.includes('ttr_twitch_auth')) {
+      chatAnnouncer.reloadAuth();
+    }
+  });
+}
 
 function getRollTemplateContext() {
   const cmdName = urlOptions.commandTrigger || state.commandTrigger || '!join';
@@ -99,6 +126,10 @@ function getRollTemplateContext() {
   return { cmdName, minWatch, categoryTitle, modeLabel };
 }
 
+function getEffectiveChatMessagesConfig() {
+  return urlChatMessagesOverride || state.chatMessages;
+}
+
 const wheel = new RouletteWheelController({
   canvas: els.canvas,
   pointerEl: els.wheelPointer,
@@ -119,7 +150,7 @@ const wheel = new RouletteWheelController({
       chatAnnouncer.enqueueOptional({
         channel: activeChannel,
         messageId: 'spinWinner',
-        chatMessagesConfig: state.chatMessages,
+        chatMessagesConfig: getEffectiveChatMessagesConfig(),
         vars: {
           category: categoryTitle,
           winner: winner.displayName,
@@ -172,7 +203,15 @@ function updateOverlayCopyUrl() {
   url.searchParams.set('category', activeCategory);
   url.searchParams.set('weighted', weighted ? '1' : '0');
   const ch = normalizeChannelName(urlOptions.channel || state.channel);
-  if (ch) url.searchParams.set('channel', ch);
+  if (ch) {
+    url.searchParams.set('channel', ch);
+    const knownRoomId = chatAnnouncer.broadcasterIds.get(ch);
+    if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
+  }
+  const encodedChatCfg = encodeChatMessagesUrlParam(getEffectiveChatMessagesConfig());
+  if (encodedChatCfg) {
+    url.searchParams.set('cm', encodedChatCfg);
+  }
   if (activeCategory === 'command') {
     const cmd = urlOptions.commandTrigger || state.commandTrigger || '!join';
     const minW = urlOptions.minWatchMinutes || state.commandMinWatchMinutes || 0;
@@ -371,7 +410,7 @@ function triggerRoll() {
       chatAnnouncer.enqueueOptional({
         channel: activeChannel,
         messageId: 'spinStart',
-        chatMessagesConfig: state.chatMessages,
+        chatMessagesConfig: getEffectiveChatMessagesConfig(),
         vars: {
           category: categoryTitle,
           count: participants.length,

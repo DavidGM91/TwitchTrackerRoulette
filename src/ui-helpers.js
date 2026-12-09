@@ -237,6 +237,8 @@ export function parseUrlOptions(search = typeof location !== 'undefined' ? locat
     removeWinner: params.get('removeWinner') === '1',
     compact: params.get('compact') === '1',
     dataSnapshot: params.get('data') || '',
+    chatMessagesParam: params.get('cm') || '',
+    roomId: params.get('roomId') || '',
     commandTrigger: params.get('cmd') || '',
     minWatchMinutes,
   };
