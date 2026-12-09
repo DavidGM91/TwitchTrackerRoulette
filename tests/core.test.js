@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { decodeCompactPayload, encodeCompactPayload } from '../src/compression.js';
 import {
+  DEFAULT_CHANNEL,
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
   applyTrackedAmount,
@@ -83,7 +84,8 @@ test('compression round-trips ASCII, JSON, and multi-byte emoji/CJK strings', ()
 });
 
 test('channel normalization accepts handles, URLs, and rejects invalid usernames', () => {
-  assert.equal(normalizeChannelName('Shroud'), 'shroud');
+  assert.equal(DEFAULT_CHANNEL, 'nateacuiki');
+  assert.equal(normalizeChannelName('NateAcuiki'), 'nateacuiki');
   assert.equal(normalizeChannelName('  @Ninja '), 'ninja');
   assert.equal(normalizeChannelName('#pokimane'), 'pokimane');
   assert.equal(normalizeChannelName('https://www.twitch.tv/HasanAbi/videos'), 'hasanabi');
@@ -105,7 +107,7 @@ test('cookie store round-trips state, cleans stale chunks, and enforces safe hea
     assert.equal(getDirectoryCookiePath('/TwitchTrackerRoulette/index.html'), '/TwitchTrackerRoulette/');
 
     const state = createDefaultState();
-    state.channel = 'shroud';
+    assert.equal(state.channel, 'nateacuiki');
     state.weighted.bits = false;
     state.categories.subs.alice = { login: 'alice', displayName: 'Alice', amount: 4 };
     state.categories.bits.bob = { login: 'bob', displayName: 'Bob', amount: 1500 };
@@ -122,7 +124,7 @@ test('cookie store round-trips state, cleans stale chunks, and enforces safe hea
     assert.ok(metrics.totalBytes > 0 && metrics.totalBytes <= SAFE_COOKIE_BUDGET_BYTES);
 
     const loaded = store.load();
-    assert.equal(loaded.channel, 'shroud');
+    assert.equal(loaded.channel, 'nateacuiki');
     assert.equal(loaded.weighted.bits, false);
     assert.equal(loaded.weighted.subs, true);
     assert.equal(loaded.categories.subs.alice.amount, 4);
