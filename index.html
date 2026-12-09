@@ -545,16 +545,9 @@
         </summary>
         <div class="tools-grid">
           <div class="panel-box">
-            <h3>Twitch Sign-In (PKCE Public App)</h3>
+            <h3>Twitch Sign-In</h3>
             <p class="field-hint">
               Sign in with Twitch (<code>user:write:chat</code>) so optional messages can post to your channel chat. Tokens stay only in this browser's local storage—never in cookies, repo files, or OBS URLs.
-            </p>
-            <div class="field-group">
-              <label for="twitch-client-id-input" class="field-label">Public App Client ID (register at dev.twitch.tv/console)</label>
-              <input id="twitch-client-id-input" type="text" placeholder="Paste your Twitch Public Client ID" autocomplete="off" spellcheck="false">
-            </div>
-            <p class="field-hint">
-              OAuth Redirect URL to allow in your Twitch app: <code id="oauth-redirect-uri-display"></code>
             </p>
             <div class="sim-buttons">
               <button type="button" id="twitch-signin-btn" class="btn btn-primary">Sign In with Twitch</button>
@@ -562,6 +555,33 @@
               <button type="button" id="twitch-test-msg-btn" class="btn btn-ghost">Send Test Chat Message</button>
             </div>
             <p id="chat-auth-status" class="field-hint" role="status"></p>
+
+            <details class="advanced-auth-details">
+              <summary>Advanced: Custom Twitch App Client ID</summary>
+              <div class="options-stack">
+                <div class="field-group">
+                  <label for="twitch-client-id-input" class="field-label">Custom Public Client ID (optional override)</label>
+                  <input id="twitch-client-id-input" type="text" placeholder="Using built-in app Client ID" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="field-group">
+                  <span class="field-label">OAuth Redirect URL</span>
+                  <div class="inline-control-row">
+                    <code id="oauth-redirect-uri-display" class="redirect-code"></code>
+                    <span class="copy">
+                      <button
+                        type="button"
+                        class="copy-button btn btn-ghost"
+                        command="--copy"
+                        commandfor="oauth-redirect-uri-display"
+                      >
+                        <span>Copy<span class="visually-hidden"> OAuth Redirect URL</span></span>
+                      </button>
+                      <span class="tip" role="status"></span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
 
           <div class="panel-box">

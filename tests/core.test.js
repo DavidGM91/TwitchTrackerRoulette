@@ -24,10 +24,13 @@ import {
 import { computeWheelSlices, pickWeightedParticipant } from '../src/roulette-wheel.js';
 import {
   CHAT_MESSAGE_IDS,
+  DEFAULT_TWITCH_CLIENT_ID,
   TwitchChatAnnouncer,
   createPkceChallenge,
   formatChatTemplate,
   generatePkceVerifier,
+  getCleanRedirectUri,
+  getEffectiveClientId,
 } from '../src/twitch-chat.js';
 import {
   TwitchEventTrackerParser,
@@ -394,6 +397,15 @@ test('chat command (!join) parsing, deduplication, and minimum watch time filter
 });
 
 test('optional chat message announcer respects toggles, templates, cooldowns, and Helix payload', async () => {
+  assert.equal(DEFAULT_TWITCH_CLIENT_ID, '4jx9orp98xetjschf3s9gumy4e415f');
+  assert.equal(
+    getCleanRedirectUri({ href: 'https://davidgm91.github.io/TwitchTrackerRoulette/index.html?code=abc#x' }),
+    'https://davidgm91.github.io/TwitchTrackerRoulette/',
+  );
+  const emptyStorage = { getItem: () => null };
+  assert.equal(getEffectiveClientId('', emptyStorage), DEFAULT_TWITCH_CLIENT_ID);
+  assert.equal(getEffectiveClientId('custom-id-1', emptyStorage), 'custom-id-1');
+
   const verifier = generatePkceVerifier();
   const challenge = await createPkceChallenge(verifier);
   assert.ok(verifier.length >= 43 && challenge.length >= 43 && verifier !== challenge);

@@ -7,6 +7,8 @@ import {
 
 export { CHAT_MESSAGE_DEFS, CHAT_MESSAGE_IDS, createDefaultChatMessagesConfig };
 
+export const DEFAULT_TWITCH_CLIENT_ID = '4jx9orp98xetjschf3s9gumy4e415f';
+
 export const TWITCH_AUTH_STORAGE_KEY = 'ttr_twitch_auth_v1';
 export const TWITCH_PKCE_TEMP_KEY = 'ttr_twitch_pkce_pending_v1';
 export const TWITCH_CLIENT_ID_STORAGE_KEY = 'ttr_twitch_client_id_v1';
@@ -58,10 +60,17 @@ export async function createPkceChallenge(verifier) {
 
 export function getCleanRedirectUri(loc = typeof location !== 'undefined' ? location : null) {
   if (!loc) return '';
-  const url = new URL(loc.href);
-  url.search = '';
-  url.hash = '';
-  return url.toString();
+  // Normalize /repo/index.html?foo#bar -> /repo/ so redirect_uri always matches the canonical directory URL
+  return new URL('./', loc.href).toString();
+}
+
+export function getEffectiveClientId(
+  customClientId = '',
+  storage = typeof localStorage !== 'undefined' ? localStorage : null,
+) {
+  const explicit = typeof customClientId === 'string' ? customClientId.trim() : '';
+  if (explicit) return explicit;
+  return loadStoredClientId(storage) || DEFAULT_TWITCH_CLIENT_ID;
 }
 
 export function loadStoredClientId(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
@@ -127,19 +136,22 @@ export async function validateTwitchToken(accessToken, fetchFn = fetch) {
 }
 
 export async function beginTwitchPkceLogin({
-  clientId,
+  clientId = '',
   redirectUri = getCleanRedirectUri(),
   session = typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+  storage = typeof localStorage !== 'undefined' ? localStorage : null,
 } = {}) {
-  const cleanClientId = (clientId || '').trim();
+  const explicitCustom = typeof clientId === 'string' ? clientId.trim() : '';
+  if (explicitCustom) {
+    saveStoredClientId(explicitCustom, storage);
+  }
+  const cleanClientId = getEffectiveClientId(explicitCustom, storage);
   if (!cleanClientId) {
-    throw new Error('Enter your Twitch Public App Client ID first.');
+    throw new Error('Twitch Public App Client ID is required.');
   }
   if (!session) {
     throw new Error('sessionStorage is required for OAuth PKCE state.');
   }
-
-  saveStoredClientId(cleanClientId);
   const verifier = generatePkceVerifier();
   const challenge = await createPkceChallenge(verifier);
   const oauthState = generatePkceVerifier();

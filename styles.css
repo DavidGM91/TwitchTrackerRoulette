@@ -982,6 +982,35 @@
     border: 1px solid var(--border-subtle);
   }
 
+  .advanced-auth-details {
+    margin-block-start: 0.35rem;
+    padding: 0.65rem 0.75rem;
+    border-radius: 0.65rem;
+    background-color: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .advanced-auth-details > summary {
+    font-size: 0.86rem;
+    font-weight: 600;
+    cursor: pointer;
+    color: var(--text-secondary);
+  }
+
+  .advanced-auth-details[open] > summary {
+    margin-block-end: 0.65rem;
+  }
+
+  .redirect-code {
+    flex: 1;
+    padding: 0.4rem 0.6rem;
+    border-radius: 0.5rem;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+
   .site-footer {
     padding: 1rem clamp(1rem, 3vw, 2.25rem);
     border-block-start: 1px solid var(--border-subtle);

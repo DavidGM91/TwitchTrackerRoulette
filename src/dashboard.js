@@ -1236,7 +1236,15 @@ if (!urlOptions.overlay) {
     .then((auth) => {
       if (auth) {
         chatAnnouncer.setAuth(auth);
-        renderChatAnnouncementsUI();
+        if (!state.channel && auth.login) {
+          const clean = normalizeChannelName(auth.login);
+          if (clean) {
+            state.channel = clean;
+            scheduleSave({ immediate: true });
+            irc.connect(clean);
+          }
+        }
+        renderControlState();
         if (els.chatAuthStatus) {
           els.chatAuthStatus.textContent = `Signed in as @${auth.login}.`;
         }
