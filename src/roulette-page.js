@@ -14,7 +14,7 @@ import {
   normalizeChannelName,
 } from './cookie-store.js';
 import { RouletteSoundEffects, RouletteWheelController } from './roulette-wheel.js';
-import { TwitchChatAnnouncer } from './twitch-chat.js';
+import { TwitchChatAnnouncer, decodeAuthHashParam } from './twitch-chat.js';
 import { TwitchIrcClient, ViewerTimeTracker } from './twitch-irc.js';
 import {
   announcePolite,
@@ -91,7 +91,36 @@ const els = {
 const sfx = new RouletteSoundEffects();
 sfx.setEnabled(urlOptions.sound !== null ? urlOptions.sound : state.sound !== false);
 
-const chatAnnouncer = new TwitchChatAnnouncer();
+const chatAnnouncer = new TwitchChatAnnouncer({
+  onStatus: ({ ok, message }) => {
+    if (!ok) {
+      console.warn('[TwitchChat]', message);
+      announcePolite(els.srAnnouncer, `Twitch chat error: ${message}`);
+    }
+  },
+});
+if (urlOptions.authHashParam) {
+  const importedAuth = decodeAuthHashParam(urlOptions.authHashParam);
+  if (importedAuth) {
+    const existing = chatAnnouncer.auth;
+    const shouldImport =
+      !existing?.accessToken ||
+      (importedAuth.accessToken !== existing.accessToken &&
+        importedAuth.expiresAt >= (existing.expiresAt || 0));
+    if (shouldImport) {
+      chatAnnouncer.setAuth(importedAuth);
+    }
+  }
+  try {
+    const cleanedUrl = new URL(window.location.href);
+    const hashParams = new URLSearchParams(cleanedUrl.hash.replace(/^#/, ''));
+    hashParams.delete('ta');
+    cleanedUrl.hash = hashParams.toString() ? `#${hashParams.toString()}` : '';
+    history.replaceState(null, '', cleanedUrl.toString());
+  } catch {
+    // Ignore history API restrictions in embedded contexts
+  }
+}
 if (urlOptions.roomId) {
   chatAnnouncer.rememberRoomId(urlOptions.channel || state.channel, urlOptions.roomId);
 }

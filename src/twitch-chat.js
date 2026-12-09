@@ -1,3 +1,4 @@
+import { decodeCompactPayload, encodeCompactPayload } from './compression.js';
 import {
   CHAT_MESSAGE_DEFS,
   CHAT_MESSAGE_IDS,
@@ -122,6 +123,44 @@ export function saveStoredAuth(
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+/**
+ * Encode/decode Twitch chat auth for opt-in URL #hash transfer (never sent to servers).
+ */
+export function encodeAuthHashParam(auth) {
+  if (!auth?.accessToken || !auth?.clientId || !auth?.userId) return '';
+  return encodeCompactPayload(
+    JSON.stringify({
+      c: auth.clientId,
+      a: auth.accessToken,
+      ...(auth.refreshToken ? { r: auth.refreshToken } : {}),
+      u: String(auth.userId),
+      l: String(auth.login || '').toLowerCase(),
+      e: Number(auth.expiresAt) || 0,
+    }),
+  );
+}
+
+export function decodeAuthHashParam(encoded) {
+  if (!encoded || typeof encoded !== 'string') return null;
+  try {
+    const parsed = JSON.parse(decodeCompactPayload(encoded));
+    if (!parsed || typeof parsed.a !== 'string' || !parsed.a || typeof parsed.c !== 'string' || !parsed.c || !parsed.u) {
+      return null;
+    }
+    return {
+      clientId: parsed.c,
+      accessToken: parsed.a,
+      refreshToken: typeof parsed.r === 'string' ? parsed.r : '',
+      userId: String(parsed.u),
+      login: typeof parsed.l === 'string' ? parsed.l.toLowerCase() : '',
+      scopes: ['user:write:chat'],
+      expiresAt: Number(parsed.e) || 0,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -297,21 +336,20 @@ export async function signOutTwitchAuth({
 } = {}) {
   const auth = loadStoredAuth(storage);
   saveStoredAuth(null, storage);
-  if (auth?.accessToken && auth?.clientId) {
-    try {
-      const body = new URLSearchParams({
-        client_id: auth.clientId,
-        token: auth.accessToken,
-      });
-      await fetchFn(TWITCH_REVOKE_URL, {
+  if (!auth?.clientId) return;
+  const tokens = [...new Set([auth.refreshToken, auth.accessToken].filter(Boolean))];
+  await Promise.allSettled(
+    tokens.map((token) =>
+      fetchFn(TWITCH_REVOKE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body,
-      });
-    } catch {
-      // Token cleared locally regardless of revoke network outcome
-    }
-  }
+        body: new URLSearchParams({
+          client_id: auth.clientId,
+          token,
+        }),
+      }),
+    ),
+  );
 }
 
 /**

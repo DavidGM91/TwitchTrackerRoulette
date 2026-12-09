@@ -143,6 +143,7 @@ export function createDefaultState() {
     theme: 'auto',
     sound: true,
     includeAnonymous: false,
+    includeAuthInObsUrl: false,
     ignoredUsers: [],
     commandEnabled: true,
     commandTrigger: '!join',
@@ -300,6 +301,7 @@ export function serializeStateToCookieValues(state) {
         th: state.theme || 'auto',
         snd: state.sound !== false ? 1 : 0,
         ia: state.includeAnonymous ? 1 : 0,
+        iauth: state.includeAuthInObsUrl ? 1 : 0,
         ig: Array.isArray(state.ignoredUsers) ? state.ignoredUsers.slice(0, 30) : [],
         cmdOn: state.commandEnabled !== false ? 1 : 0,
         cmd: normalizeCommandTrigger(state.commandTrigger ?? '!join'),
@@ -392,6 +394,7 @@ export function deserializeStateFromCookieMap(cookieMap) {
     base.theme = cfg.th === 'dark' || cfg.th === 'light' ? cfg.th : 'auto';
     base.sound = cfg.snd !== 0;
     base.includeAnonymous = cfg.ia === 1;
+    base.includeAuthInObsUrl = cfg.iauth === 1;
     base.ignoredUsers = Array.isArray(cfg.ig)
       ? cfg.ig.filter((u) => typeof u === 'string' && u.trim()).map((u) => u.trim().toLowerCase())
       : [];

@@ -624,13 +624,17 @@
           <div class="panel-box">
             <h3>Twitch Sign-In</h3>
             <p class="field-hint">
-              Sign in with Twitch (<code>user:write:chat</code>) so optional messages can post to your channel chat. Tokens stay only in this browser's local storage—never in cookies, repo files, or OBS URLs.
+              Sign in with Twitch (<code>user:write:chat</code>) so optional messages can post to your channel chat. Tokens stay in this browser's local storage by default; you can also opt in below to pass your chat login via OBS URL <code>#hash</code>.
             </p>
             <div class="sim-buttons">
               <button type="button" id="twitch-signin-btn" class="btn btn-primary">Sign In with Twitch</button>
               <button type="button" id="twitch-signout-btn" class="btn btn-secondary" hidden>Sign Out</button>
               <button type="button" id="twitch-test-msg-btn" class="btn btn-ghost">Send Test Chat Message</button>
             </div>
+            <label class="checkbox-row compact-check" for="obs-include-auth-checkbox">
+              <input type="checkbox" id="obs-include-auth-checkbox">
+              <span>Include Twitch chat login in OBS URLs (private <code>#hash</code> — do not share URL publicly; click Reconnect Twitch or Sign Out to revoke)</span>
+            </label>
             <p id="chat-auth-status" class="field-hint" role="status"></p>
 
             <details class="advanced-auth-details">
@@ -819,6 +823,10 @@
         <input type="checkbox" id="obs-snapshot-checkbox" checked>
         <span>Transfer current entries directly in URL (for pasting straight into OBS / Streamlabs)</span>
       </label>
+      <label class="checkbox-row" for="obs-modal-include-auth-checkbox">
+        <input type="checkbox" id="obs-modal-include-auth-checkbox">
+        <span>Include Twitch chat login in OBS URL (private <code>#hash</code> — keep URL private; Reconnect / Sign Out revokes)</span>
+      </label>
 
       <div class="field-group">
         <label for="obs-url-output" class="field-label">Generated Browser Source URL</label>
@@ -842,7 +850,7 @@
         <li>In OBS Studio or Streamlabs Desktop, add a <strong>Browser</strong> source and paste the URL above (e.g. <code>900×900</code> for Roulette, <code>1200×650</code> for Tracker).</li>
         <li>To click the center <strong>ROLL</strong> button inside OBS, right-click the Browser source and choose <strong>Interact</strong>.</li>
         <li>Enable <strong>Control audio via OBS</strong> in source properties if you want wheel sound effects routed into your mixer.</li>
-        <li>To let the OBS Roulette source post optional chat messages, add this tracker page once as an <strong>OBS Custom Browser Dock</strong> and click <strong>Sign In with Twitch</strong> inside OBS (OBS shares that login across Browser Sources; chat message settings &amp; templates transfer via the URL, while tokens stay out of URLs).</li>
+        <li>To let the OBS Roulette source post optional chat messages when using this dashboard in Chrome/Edge, check <strong>Include Twitch chat login in OBS URL</strong> before copying the URL (kept in <code>#hash</code> only, never sent to servers)—or add the tracker once as an <strong>OBS Custom Browser Dock</strong> and click <strong>Sign In with Twitch</strong> inside OBS.</li>
       </ol>
     </div>
 

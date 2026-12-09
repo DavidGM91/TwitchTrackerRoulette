@@ -22,6 +22,7 @@ import {
   TwitchChatAnnouncer,
   beginTwitchPkceLogin,
   completeTwitchAuthRedirect,
+  encodeAuthHashParam,
   getCleanRedirectUri,
   loadStoredClientId,
   resolveCommandChatReply,
@@ -95,6 +96,7 @@ const els = {
   twitchSigninBtn: document.getElementById('twitch-signin-btn'),
   twitchSignoutBtn: document.getElementById('twitch-signout-btn'),
   twitchTestMsgBtn: document.getElementById('twitch-test-msg-btn'),
+  obsIncludeAuthCheckbox: document.getElementById('obs-include-auth-checkbox'),
   chatAuthStatus: document.getElementById('chat-auth-status'),
   chatMessagesList: document.getElementById('chat-messages-list'),
   enableAllMsgsBtn: document.getElementById('enable-all-msgs-btn'),
@@ -114,6 +116,7 @@ const els = {
   obsWeightedWrap: document.getElementById('obs-weighted-wrap'),
   obsWeightSelect: document.getElementById('obs-weight-select'),
   obsSnapshotCheckbox: document.getElementById('obs-snapshot-checkbox'),
+  obsModalIncludeAuthCheckbox: document.getElementById('obs-modal-include-auth-checkbox'),
   obsUrlOutput: document.getElementById('obs-url-output'),
   obsPreviewLink: document.getElementById('obs-preview-link'),
   srAnnouncer: document.getElementById('sr-announcer'),
@@ -472,6 +475,7 @@ function renderCategory(categoryId) {
   if (encodedSnapshot) {
     obsUrl.searchParams.set('data', encodedSnapshot);
   }
+  attachObsAuthHashIfEnabled(obsUrl);
   const obsUrlStr = obsUrl.toString();
   if (obsRollLink) obsRollLink.href = obsUrlStr;
   if (copyObsUrlEl) copyObsUrlEl.textContent = obsUrlStr;
@@ -607,6 +611,13 @@ function renderChatAnnouncementsUI() {
   }
   if (els.twitchSigninBtn) {
     els.twitchSigninBtn.textContent = signedIn ? 'Reconnect Twitch' : 'Sign In with Twitch';
+  }
+  const includeObsAuth = Boolean(state.includeAuthInObsUrl);
+  if (els.obsIncludeAuthCheckbox) {
+    els.obsIncludeAuthCheckbox.checked = includeObsAuth;
+  }
+  if (els.obsModalIncludeAuthCheckbox) {
+    els.obsModalIncludeAuthCheckbox.checked = includeObsAuth;
   }
   if (els.commandChatHint) {
     const joinedOn = Boolean(state.chatMessages?.commandJoined?.enabled);
@@ -1063,6 +1074,13 @@ els.twitchClientIdInput?.addEventListener('change', (event) => {
 els.twitchSigninBtn?.addEventListener('click', async () => {
   const clientId = els.twitchClientIdInput?.value?.trim() || '';
   try {
+    if (chatAnnouncer.isSignedIn()) {
+      if (els.chatAuthStatus) {
+        els.chatAuthStatus.textContent = 'Revoking previous token and redirecting to Twitch…';
+      }
+      await signOutTwitchAuth();
+      chatAnnouncer.reloadAuth();
+    }
     await beginTwitchPkceLogin({ clientId });
   } catch (err) {
     if (els.chatAuthStatus) els.chatAuthStatus.textContent = err.message;
@@ -1073,8 +1091,20 @@ els.twitchSignoutBtn?.addEventListener('click', async () => {
   await signOutTwitchAuth();
   chatAnnouncer.reloadAuth();
   renderChatAnnouncementsUI();
+  renderAllCategories();
+  updateObsGeneratedUrl();
   if (els.chatAuthStatus) els.chatAuthStatus.textContent = 'Signed out from Twitch.';
 });
+
+const handleObsIncludeAuthToggle = (event) => {
+  state.includeAuthInObsUrl = event.target.checked;
+  renderChatAnnouncementsUI();
+  renderAllCategories();
+  updateObsGeneratedUrl();
+  scheduleSave({ immediate: true });
+};
+els.obsIncludeAuthCheckbox?.addEventListener('change', handleObsIncludeAuthToggle);
+els.obsModalIncludeAuthCheckbox?.addEventListener('change', handleObsIncludeAuthToggle);
 
 els.twitchTestMsgBtn?.addEventListener('click', async () => {
   const targetChannel = state.channel || normalizeChannelName(els.channelInput?.value || '');
@@ -1299,6 +1329,14 @@ els.importJsonInput.addEventListener('change', async (event) => {
   }
 });
 
+function attachObsAuthHashIfEnabled(url) {
+  if (!state.includeAuthInObsUrl || !chatAnnouncer.isSignedIn()) return;
+  const encoded = encodeAuthHashParam(chatAnnouncer.auth);
+  if (encoded) {
+    url.hash = `ta=${encoded}`;
+  }
+}
+
 // OBS / Streamlabs Overlay URL Generator
 function updateObsGeneratedUrl() {
   if (!els.obsUrlOutput) return;
@@ -1349,6 +1387,7 @@ function updateObsGeneratedUrl() {
         url.searchParams.set('data', encoded);
       }
     }
+    attachObsAuthHashIfEnabled(url);
   } else {
     const checked = [...document.querySelectorAll('.obs-cat-check:checked')].map((el) => el.value);
     if (checked.length > 0 && checked.length < CATEGORY_IDS.length) {

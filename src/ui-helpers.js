@@ -188,8 +188,12 @@ export function announcePolite(el, message) {
   });
 }
 
-export function parseUrlOptions(search = typeof location !== 'undefined' ? location.search : '') {
+export function parseUrlOptions(
+  search = typeof location !== 'undefined' ? location.search : '',
+  hash = typeof location !== 'undefined' ? location.hash : '',
+) {
   const params = new URLSearchParams(search);
+  const hashParams = new URLSearchParams(String(hash || '').replace(/^#/, ''));
   const overlay =
     params.get('overlay') === '1' ||
     params.get('overlay') === 'true' ||
@@ -238,6 +242,7 @@ export function parseUrlOptions(search = typeof location !== 'undefined' ? locat
     compact: params.get('compact') === '1',
     dataSnapshot: params.get('data') || '',
     chatMessagesParam: params.get('cm') || '',
+    authHashParam: hashParams.get('ta') || '',
     roomId: params.get('roomId') || '',
     commandTrigger: params.get('cmd') || '',
     minWatchMinutes,

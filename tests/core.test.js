@@ -33,12 +33,16 @@ import {
   DEFAULT_TWITCH_CLIENT_ID,
   TwitchChatAnnouncer,
   createPkceChallenge,
+  decodeAuthHashParam,
+  encodeAuthHashParam,
   formatChatTemplate,
   generatePkceVerifier,
   getCleanRedirectUri,
   getEffectiveClientId,
   resolveCommandChatReply,
+  signOutTwitchAuth,
 } from '../src/twitch-chat.js';
+import { parseUrlOptions } from '../src/ui-helpers.js';
 import {
   TwitchEventTrackerParser,
   ViewerTimeTracker,
@@ -740,8 +744,11 @@ test('optional chat message announcer respects toggles, templates, cooldowns, an
     broadcast: false,
   });
   try {
+    assert.equal(state.includeAuthInObsUrl, false);
+    state.includeAuthInObsUrl = true;
     cmdStore.save(state, { broadcast: false });
     const restoredState = cmdStore.load();
+    assert.equal(restoredState.includeAuthInObsUrl, true);
     assert.equal(restoredState.chatMessages.commandAlreadyJoined.enabled, true);
     assert.equal(
       restoredState.chatMessages.commandAlreadyJoined.template,
@@ -750,4 +757,43 @@ test('optional chat message announcer respects toggles, templates, cooldowns, an
   } finally {
     cmdStore.destroy();
   }
+
+  // Verify opt-in #ta auth hash round-trip & parseUrlOptions hash extraction
+  const sampleAuth = {
+    clientId: 'pub-client-123',
+    accessToken: 'acc-tok-999',
+    refreshToken: 'ref-tok-888',
+    userId: '53492671',
+    login: 'Selur91',
+    expiresAt: Date.now() + 14_400_000,
+  };
+  const encodedAuth = encodeAuthHashParam(sampleAuth);
+  assert.ok(encodedAuth.length > 0);
+  const decodedAuth = decodeAuthHashParam(encodedAuth);
+  assert.equal(decodedAuth.clientId, 'pub-client-123');
+  assert.equal(decodedAuth.accessToken, 'acc-tok-999');
+  assert.equal(decodedAuth.refreshToken, 'ref-tok-888');
+  assert.equal(decodedAuth.userId, '53492671');
+  assert.equal(decodedAuth.login, 'selur91');
+  assert.equal(decodeAuthHashParam('invalid-payload'), null);
+
+  const parsedHashOpts = parseUrlOptions('?overlay=1&cm=abc', `#ta=${encodedAuth}`);
+  assert.equal(parsedHashOpts.overlay, true);
+  assert.equal(parsedHashOpts.authHashParam, encodedAuth);
+
+  // Verify signOutTwitchAuth revokes BOTH refresh_token and access_token
+  const revokeCalls = [];
+  await signOutTwitchAuth({
+    storage: {
+      getItem: () => JSON.stringify(sampleAuth),
+      removeItem: () => {},
+    },
+    fetchFn: async (url, init) => {
+      revokeCalls.push({ url: String(url), body: init.body.toString() });
+      return { ok: true, status: 200 };
+    },
+  });
+  assert.equal(revokeCalls.length, 2);
+  assert.ok(revokeCalls.some((c) => c.body.includes('token=ref-tok-888')));
+  assert.ok(revokeCalls.some((c) => c.body.includes('token=acc-tok-999')));
 });
