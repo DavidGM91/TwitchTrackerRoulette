@@ -14,6 +14,7 @@ const SLICE_PALETTE = [
 const TAU = Math.PI * 2;
 const POINTER_ANGLE = -Math.PI / 2; // 12 o'clock top pointer
 const MAX_VISUAL_SLICES = 64;
+export const DEFAULT_SPIN_DURATION_MS = 16800; // 3x slower (16.8s vs original 5.6s)
 
 export function cryptoRandomFloat() {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -301,7 +302,7 @@ export class RouletteWheelController {
     return this.slices.length - 1;
   }
 
-  spin({ reducedMotion = false } = {}) {
+  spin({ reducedMotion = false, durationMs = DEFAULT_SPIN_DURATION_MS } = {}) {
     if (this.spinning || this.entries.length === 0) {
       return null;
     }
@@ -340,7 +341,7 @@ export class RouletteWheelController {
     const fullSpins = (6 + Math.floor(cryptoRandomFloat() * 3)) * TAU;
     const startAngle = this.angle;
     const totalDelta = fullSpins + modDiff;
-    const durationMs = 5600;
+    const spinDurationMs = Math.max(1000, Number(durationMs) || DEFAULT_SPIN_DURATION_MS);
     const startTime = performance.now();
 
     this.spinning = true;
@@ -348,7 +349,7 @@ export class RouletteWheelController {
 
     const frame = (now) => {
       const elapsed = now - startTime;
-      const t = Math.min(1, elapsed / durationMs);
+      const t = Math.min(1, elapsed / spinDurationMs);
       // Quartic ease-out for satisfying fast start and dramatic suspenseful slow-down
       const eased = 1 - (1 - t) ** 4;
       this.angle = startAngle + totalDelta * eased;

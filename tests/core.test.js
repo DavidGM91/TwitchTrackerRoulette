@@ -22,7 +22,11 @@ import {
   parseCookieString,
   serializeStateToCookieValues,
 } from '../src/cookie-store.js';
-import { computeWheelSlices, pickWeightedParticipant } from '../src/roulette-wheel.js';
+import {
+  DEFAULT_SPIN_DURATION_MS,
+  computeWheelSlices,
+  pickWeightedParticipant,
+} from '../src/roulette-wheel.js';
 import {
   CHAT_MESSAGE_IDS,
   DEFAULT_TWITCH_CLIENT_ID,
@@ -247,6 +251,7 @@ test('Twitch IRC parser tracks subs, gift bombs without double counting, bits, a
 });
 
 test('roulette weighted vs equal selection and slice layout behave deterministically', () => {
+  assert.equal(DEFAULT_SPIN_DURATION_MS, 16800);
   const entries = [
     { login: 'whale', displayName: 'Whale', amount: 90 },
     { login: 'minnow', displayName: 'Minnow', amount: 10 },
