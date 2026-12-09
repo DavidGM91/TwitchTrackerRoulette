@@ -1,0 +1,58 @@
+# Twitch Tracker Roulette
+
+A static, zero-build-step web app (ready for **GitHub Pages**) that connects to any Twitch channel by name via anonymous read-only Twitch IRC (`wss://irc-ws.chat.twitch.tv:443`), tracks live events, stores everything in browser cookies, and lets you spin a weighted or equal-odds roulette wheel on a separate page—plus full **OBS Studio / Streamlabs** Browser Source overlay support.
+
+## Tracked Categories
+
+1. **Subs & Gift Subs** — Tracks subscriptions (`sub`), resubs (`resub`), paid upgrades, single gift subs (`subgift`), and community gift bombs (`submysterygift` without double-counting child `subgift` events).
+2. **Bits Donated** — Tracks bits cheered (`PRIVMSG` with `bits` tag) and cumulative total per donor.
+3. **Chat Characters** — Tracks chatters and cumulative character count across chat messages (supports `/me` action strips and Unicode code points).
+4. **Viewer Time** — Tracks time viewers spend in the channel chat via Twitch IRC membership (`353` / `JOIN` / `PART`) and chat activity, stored as seconds and formatted as durations (`45s`, `12m 30s`, `1h 15m`).
+5. **Chat Command (`!join`)** — Tracks viewers who enter via a customizable chat command (default `!join`), with an optional minimum watch time requirement in minutes (`Min watch (min)`) evaluated against Viewer Time and an option to hide or display pending viewers below the minimum.
+
+## Features
+
+- **Separate Roulette Page (`roulette.html`)** — Opens on its own page, waits for a click on the **ROLL** button in the center of the wheel, animates with decelerating wheel physics (with `prefers-reduced-motion` support and optional Web Audio sound effects), and highlights the selected winner.
+- **Direct OBS Overlay Roulette + URL Data Transfer** — Each category card has **Open OBS Overlay** and 1-click **Copy OBS URL** buttons that open/copy a transparent OBS-only roulette URL (`roulette.html?overlay=1&...&data=...`) with the category's live participant data encoded directly in the URL for instant pasting into OBS Studio or Streamlabs.
+- **Optional Twitch Chat Messages (PKCE Sign-In)** — Expand **Twitch Chat Messages & Sign-In (Optional)** to sign in with a Public Twitch App Client ID via OAuth PKCE (`user:write:chat`), keeping tokens strictly in browser `localStorage` (never in cookies or OBS URLs). Each message type (spin start, winner announcement, eligible `!join` confirmation, below-min watch time reply, sub thank-you, and bits thank-you) is individually opt-in and customizable.
+- **Weighted vs. Equal Chances** — Switch between odds proportional to the category amount or equal probability for everyone, per category and directly on the roulette page.
+- **Copy List** — One-click clipboard copy on each category (with format choice: `Username: Amount` or usernames only).
+- **Reset with Confirmation Warning** — Per-category reset and global Reset All buttons protected by a confirmation modal dialog before clearing cookie data.
+- **Cookie Persistence (`document.cookie`)** — All channel settings, weights, and tracked leaderboards are stored in compressed, chunked cookies scoped to the app directory and capped safely below CDN/GitHub Pages HTTP header limits.
+- **OBS Studio & Streamlabs Overlay Support** — Built-in **OBS / Streamlabs** setup modal generates transparent (or chroma key / dark glass) Browser Source URLs for either the Roulette Wheel or the Live Leaderboard Tracker.
+
+## Deploying to GitHub Pages
+
+1. Push this repository to GitHub.
+2. Open **Settings → Pages** in your GitHub repository.
+3. Under **Build and deployment**, choose **Deploy from a branch**, select `main` and `/ (root)`, and save.
+4. Open your published GitHub Pages URL (`https://<username>.github.io/<repo>/`).
+
+## Using as an OBS / Streamlabs Overlay
+
+1. Open the dashboard and click **OBS / Streamlabs**.
+2. Choose **Roulette Wheel** or **Live Tracker Leaderboard**, set **Transparent** background (or Chroma Key Green/Blue), and copy the generated URL.
+3. In OBS Studio or Streamlabs Desktop, add a **Browser** source and paste the URL.
+   - Right-click the Browser source → **Interact** to click the **ROLL** button in the middle of the wheel directly inside OBS.
+   - Check **Control audio via OBS** in Browser source properties if you want wheel ticks and win fanfare routed to your stream mixer.
+   - If you run the tracker dashboard in an external browser (e.g. Chrome) instead of an OBS Custom Dock, check **Embed current entries in URL** before copying the OBS URL, or set the channel name in the OBS URL so OBS connects directly to Twitch chat.
+
+## Local Development & Tests
+
+Run the unit tests using Node.js (v20+ / v26):
+
+```sh
+node --test tests/*.test.js
+```
+
+To preview locally over HTTP (required for cookies, since browsers restrict `document.cookie` on `file://` URLs):
+
+```sh
+npx -y serve .
+```
+
+Or with Python:
+
+```sh
+python -m http.server 8080
+```

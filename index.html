@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://irc-ws.chat.twitch.tv https://id.twitch.tv https://api.twitch.tv; img-src 'self' data:; object-src 'none'; base-uri 'self'">
+  <title>Twitch Tracker Roulette — Live Event Tracker</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body class="page-dashboard">
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header" id="site-header">
+    <div class="header-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M12 3v9l6.36 3.64"></path>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor"></circle>
+        </svg>
+      </div>
+      <div>
+        <h1>Twitch Tracker Roulette</h1>
+        <p class="subtitle">Track subs, gift subs, bits, and chat characters — persisted in cookies</p>
+      </div>
+    </div>
+
+    <form id="channel-form" class="channel-form" novalidate>
+      <div class="field-group">
+        <label for="channel-input" class="field-label">Twitch channel</label>
+        <div class="channel-input-row">
+          <input
+            id="channel-input"
+            name="channel"
+            type="text"
+            placeholder="e.g. shroud"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="channel-hint"
+            required
+          >
+          <button type="submit" id="connect-btn" class="btn btn-primary">Connect</button>
+          <button type="button" id="disconnect-btn" class="btn btn-secondary" hidden>Disconnect</button>
+        </div>
+        <p id="channel-hint" class="field-hint">Read-only anonymous Twitch IRC — no login required.</p>
+      </div>
+    </form>
+
+    <div class="header-meta">
+      <div class="status-cluster">
+        <span id="connection-status" class="status-pill" data-state="disconnected">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-status-text">Disconnected</span>
+        </span>
+        <span id="cookie-meter" class="status-pill status-pill-muted">
+          Cookies: 0.0 KB / 6.4 KB
+        </span>
+      </div>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="btn btn-secondary"
+          command="show-modal"
+          commandfor="overlay-dialog"
+        >
+          OBS / Streamlabs
+        </button>
+        <button type="button" id="theme-toggle-btn" class="btn btn-ghost">
+          Theme: Auto
+        </button>
+        <button type="button" id="reset-all-btn" class="btn btn-danger-outline">
+          Reset All
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="storage-warning" class="notice-banner" role="alert" hidden>
+    <strong>Cookie storage unavailable here</strong> (for example when opening via <code>file://</code>). Data is temporarily using local fallback storage; host on GitHub Pages or HTTP for full cookie persistence.
+  </div>
+
+  <div id="trim-warning" class="notice-banner notice-banner-warn" role="status" hidden></div>
+
+  <main id="main-content" tabindex="-1" class="dashboard-main">
+    <div id="overlay-hud" class="overlay-hud" hidden>
+      <span class="overlay-hud-channel" id="overlay-hud-channel">Not connected</span>
+      <span class="overlay-hud-dot" aria-hidden="true">•</span>
+      <span id="overlay-hud-status">Waiting</span>
+    </div>
+
+    <div class="categories-grid" id="categories-grid">
+      <!-- Subs & Gift Subs -->
+      <section class="category-card" id="card-subs" data-category="subs" aria-labelledby="heading-subs">
+        <div class="card-top">
+          <div class="card-title-row">
+            <span class="cat-badge cat-badge-subs" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+              </svg>
+            </span>
+            <div>
+              <h2 id="heading-subs">Subs &amp; Gift Subs</h2>
+              <p class="card-summary" id="stats-subs">0 participants · 0 subs</p>
+            </div>
+          </div>
+
+          <fieldset class="weight-toggle" aria-label="Chance weighting for Subs &amp; Gift Subs">
+            <label class="weight-option">
+              <input type="radio" name="weight-subs" value="weighted" checked>
+              <span>Weighted</span>
+            </label>
+            <label class="weight-option">
+              <input type="radio" name="weight-subs" value="equal">
+              <span>Equal</span>
+            </label>
+          </fieldset>
+
+          <div class="card-actions">
+            <a
+              id="roll-link-subs"
+              class="btn btn-primary"
+              href="./roulette.html?category=subs&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Roll Roulette
+            </a>
+            <a
+              id="obs-roll-link-subs"
+              class="btn btn-secondary"
+              href="./roulette.html?overlay=1&amp;bg=transparent&amp;category=subs&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Open OBS Overlay
+            </a>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-obs-url-subs"
+              >
+                <span>Copy OBS URL<span class="visually-hidden"> for Subs and Gift Subs</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-source-subs"
+              >
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </span>
+                <span>Copy List<span class="visually-hidden"> for Subs and Gift Subs</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <button type="button" class="btn btn-danger-outline" data-reset-category="subs">
+              Reset
+            </button>
+          </div>
+          <pre id="copy-obs-url-subs" class="visually-hidden copy-source"></pre>
+          <pre id="copy-source-subs" class="visually-hidden copy-source"></pre>
+        </div>
+
+        <ol class="leaderboard-list" id="list-subs" aria-label="Subs and gift subs participants"></ol>
+      </section>
+
+      <!-- Bits Donated -->
+      <section class="category-card" id="card-bits" data-category="bits" aria-labelledby="heading-bits">
+        <div class="card-top">
+          <div class="card-title-row">
+            <span class="cat-badge cat-badge-bits" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="12 2 20 9 12 22 4 9 12 2"></polygon>
+              </svg>
+            </span>
+            <div>
+              <h2 id="heading-bits">Bits Donated</h2>
+              <p class="card-summary" id="stats-bits">0 participants · 0 bits</p>
+            </div>
+          </div>
+
+          <fieldset class="weight-toggle" aria-label="Chance weighting for Bits Donated">
+            <label class="weight-option">
+              <input type="radio" name="weight-bits" value="weighted" checked>
+              <span>Weighted</span>
+            </label>
+            <label class="weight-option">
+              <input type="radio" name="weight-bits" value="equal">
+              <span>Equal</span>
+            </label>
+          </fieldset>
+
+          <div class="card-actions">
+            <a
+              id="roll-link-bits"
+              class="btn btn-primary"
+              href="./roulette.html?category=bits&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Roll Roulette
+            </a>
+            <a
+              id="obs-roll-link-bits"
+              class="btn btn-secondary"
+              href="./roulette.html?overlay=1&amp;bg=transparent&amp;category=bits&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Open OBS Overlay
+            </a>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-obs-url-bits"
+              >
+                <span>Copy OBS URL<span class="visually-hidden"> for Bits Donated</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-source-bits"
+              >
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </span>
+                <span>Copy List<span class="visually-hidden"> for Bits Donated</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <button type="button" class="btn btn-danger-outline" data-reset-category="bits">
+              Reset
+            </button>
+          </div>
+          <pre id="copy-obs-url-bits" class="visually-hidden copy-source"></pre>
+          <pre id="copy-source-bits" class="visually-hidden copy-source"></pre>
+        </div>
+
+        <ol class="leaderboard-list" id="list-bits" aria-label="Bits donated participants"></ol>
+      </section>
+
+      <!-- Chat Characters -->
+      <section class="category-card" id="card-chat" data-category="chat" aria-labelledby="heading-chat">
+        <div class="card-top">
+          <div class="card-title-row">
+            <span class="cat-badge cat-badge-chat" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+              </svg>
+            </span>
+            <div>
+              <h2 id="heading-chat">Chat Characters</h2>
+              <p class="card-summary" id="stats-chat">0 participants · 0 chars</p>
+            </div>
+          </div>
+
+          <fieldset class="weight-toggle" aria-label="Chance weighting for Chat Characters">
+            <label class="weight-option">
+              <input type="radio" name="weight-chat" value="weighted" checked>
+              <span>Weighted</span>
+            </label>
+            <label class="weight-option">
+              <input type="radio" name="weight-chat" value="equal">
+              <span>Equal</span>
+            </label>
+          </fieldset>
+
+          <div class="card-actions">
+            <a
+              id="roll-link-chat"
+              class="btn btn-primary"
+              href="./roulette.html?category=chat&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Roll Roulette
+            </a>
+            <a
+              id="obs-roll-link-chat"
+              class="btn btn-secondary"
+              href="./roulette.html?overlay=1&amp;bg=transparent&amp;category=chat&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Open OBS Overlay
+            </a>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-obs-url-chat"
+              >
+                <span>Copy OBS URL<span class="visually-hidden"> for Chat Characters</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-source-chat"
+              >
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </span>
+                <span>Copy List<span class="visually-hidden"> for Chat Characters</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <button type="button" class="btn btn-danger-outline" data-reset-category="chat">
+              Reset
+            </button>
+          </div>
+          <pre id="copy-obs-url-chat" class="visually-hidden copy-source"></pre>
+          <pre id="copy-source-chat" class="visually-hidden copy-source"></pre>
+        </div>
+
+        <ol class="leaderboard-list" id="list-chat" aria-label="Chat characters participants"></ol>
+      </section>
+
+      <!-- Viewer Time -->
+      <section class="category-card" id="card-viewtime" data-category="viewtime" aria-labelledby="heading-viewtime">
+        <div class="card-top">
+          <div class="card-title-row">
+            <span class="cat-badge cat-badge-viewtime" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <polyline points="12 7 12 12 15.5 14"></polyline>
+              </svg>
+            </span>
+            <div>
+              <h2 id="heading-viewtime">Viewer Time</h2>
+              <p class="card-summary" id="stats-viewtime">0 participants · 0s</p>
+            </div>
+          </div>
+
+          <fieldset class="weight-toggle" aria-label="Chance weighting for Viewer Time">
+            <label class="weight-option">
+              <input type="radio" name="weight-viewtime" value="weighted" checked>
+              <span>Weighted</span>
+            </label>
+            <label class="weight-option">
+              <input type="radio" name="weight-viewtime" value="equal">
+              <span>Equal</span>
+            </label>
+          </fieldset>
+
+          <div class="card-actions">
+            <a
+              id="roll-link-viewtime"
+              class="btn btn-primary"
+              href="./roulette.html?category=viewtime&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Roll Roulette
+            </a>
+            <a
+              id="obs-roll-link-viewtime"
+              class="btn btn-secondary"
+              href="./roulette.html?overlay=1&amp;bg=transparent&amp;category=viewtime&amp;weighted=1"
+              target="_blank"
+              rel="noopener"
+            >
+              Open OBS Overlay
+            </a>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-obs-url-viewtime"
+              >
+                <span>Copy OBS URL<span class="visually-hidden"> for Viewer Time</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-source-viewtime"
+              >
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </span>
+                <span>Copy List<span class="visually-hidden"> for Viewer Time</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <button type="button" class="btn btn-danger-outline" data-reset-category="viewtime">
+              Reset
+            </button>
+          </div>
+          <pre id="copy-obs-url-viewtime" class="visually-hidden copy-source"></pre>
+          <pre id="copy-source-viewtime" class="visually-hidden copy-source"></pre>
+        </div>
+
+        <ol class="leaderboard-list" id="list-viewtime" aria-label="Viewer time participants"></ol>
+      </section>
+
+      <!-- Chat Command (!join) -->
+      <section class="category-card" id="card-command" data-category="command" aria-labelledby="heading-command">
+        <div class="card-top">
+          <div class="card-title-row">
+            <span class="cat-badge cat-badge-command" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+            </span>
+            <div>
+              <h2 id="heading-command">Chat Command</h2>
+              <p class="card-summary" id="stats-command">0 eligible · !join</p>
+            </div>
+          </div>
+
+          <div class="command-controls" id="command-controls">
+            <label class="checkbox-row compact-check" for="command-enabled-checkbox">
+              <input type="checkbox" id="command-enabled-checkbox" checked>
+              <span>Track command</span>
+            </label>
+
+            <div class="command-inputs-row">
+              <div class="field-group">
+                <label for="command-trigger-input" class="field-label">Command</label>
+                <input id="command-trigger-input" type="text" value="!join" placeholder="!join" spellcheck="false" maxlength="25">
+              </div>
+              <div class="field-group">
+                <label for="command-min-watch-input" class="field-label">Min watch (min)</label>
+                <input id="command-min-watch-input" type="number" min="0" step="1" value="0">
+              </div>
+            </div>
+
+            <label class="checkbox-row compact-check" for="command-hide-ineligible-checkbox">
+              <input type="checkbox" id="command-hide-ineligible-checkbox" checked>
+              <span>Hide users below min watch time</span>
+            </label>
+          </div>
+
+          <fieldset class="weight-toggle" aria-label="Chance weighting for Chat Command">
+            <label class="weight-option">
+              <input type="radio" name="weight-command" value="weighted">
+              <span>Weighted</span>
+            </label>
+            <label class="weight-option">
+              <input type="radio" name="weight-command" value="equal" checked>
+              <span>Equal</span>
+            </label>
+          </fieldset>
+
+          <div class="card-actions">
+            <a
+              id="roll-link-command"
+              class="btn btn-primary"
+              href="./roulette.html?category=command&amp;weighted=0"
+              target="_blank"
+              rel="noopener"
+            >
+              Roll Roulette
+            </a>
+            <a
+              id="obs-roll-link-command"
+              class="btn btn-secondary"
+              href="./roulette.html?overlay=1&amp;bg=transparent&amp;category=command&amp;weighted=0"
+              target="_blank"
+              rel="noopener"
+            >
+              Open OBS Overlay
+            </a>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-obs-url-command"
+              >
+                <span>Copy OBS URL<span class="visually-hidden"> for Chat Command</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button btn btn-secondary"
+                command="--copy"
+                commandfor="copy-source-command"
+              >
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </span>
+                <span>Copy List<span class="visually-hidden"> for Chat Command</span></span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <button type="button" class="btn btn-danger-outline" data-reset-category="command">
+              Reset
+            </button>
+          </div>
+          <pre id="copy-obs-url-command" class="visually-hidden copy-source"></pre>
+          <pre id="copy-source-command" class="visually-hidden copy-source"></pre>
+        </div>
+
+        <ol class="leaderboard-list" id="list-command" aria-label="Chat command participants"></ol>
+      </section>
+    </div>
+
+    <section class="tools-section" id="chat-announcements-section" aria-label="Twitch Chat Announcements">
+      <details class="tools-disclosure" id="chat-announcements-disclosure">
+        <summary>
+          <span>Twitch Chat Messages &amp; Sign-In (Optional)</span>
+          <span id="chat-auth-pill" class="status-pill status-pill-muted">Signed out (read-only)</span>
+        </summary>
+        <div class="tools-grid">
+          <div class="panel-box">
+            <h3>Twitch Sign-In (PKCE Public App)</h3>
+            <p class="field-hint">
+              Sign in with Twitch (<code>user:write:chat</code>) so optional messages can post to your channel chat. Tokens stay only in this browser's local storage—never in cookies, repo files, or OBS URLs.
+            </p>
+            <div class="field-group">
+              <label for="twitch-client-id-input" class="field-label">Public App Client ID (register at dev.twitch.tv/console)</label>
+              <input id="twitch-client-id-input" type="text" placeholder="Paste your Twitch Public Client ID" autocomplete="off" spellcheck="false">
+            </div>
+            <p class="field-hint">
+              OAuth Redirect URL to allow in your Twitch app: <code id="oauth-redirect-uri-display"></code>
+            </p>
+            <div class="sim-buttons">
+              <button type="button" id="twitch-signin-btn" class="btn btn-primary">Sign In with Twitch</button>
+              <button type="button" id="twitch-signout-btn" class="btn btn-secondary" hidden>Sign Out</button>
+              <button type="button" id="twitch-test-msg-btn" class="btn btn-ghost">Send Test Chat Message</button>
+            </div>
+            <p id="chat-auth-status" class="field-hint" role="status"></p>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-header-row">
+              <h3>Optional Chat Messages</h3>
+              <div class="sim-buttons">
+                <button type="button" id="enable-all-msgs-btn" class="btn btn-ghost">Enable All</button>
+                <button type="button" id="disable-all-msgs-btn" class="btn btn-ghost">Disable All</button>
+              </div>
+            </div>
+            <p class="field-hint">
+              Every message is opt-in (off by default). Placeholders: <code>{category}</code>, <code>{winner}</code>, <code>{user}</code>, <code>{amount}</code>, <code>{chance}</code>, <code>{count}</code>, <code>{mode}</code>, <code>{command}</code>, <code>{min_watch}</code>, <code>{watched}</code>, <code>{detail}</code>.
+            </p>
+            <div id="chat-messages-list" class="chat-messages-list"></div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="tools-section" id="tools-section" aria-label="Live activity and tracker options">
+      <details class="tools-disclosure" open>
+        <summary>Live Activity Feed, Options &amp; Simulator</summary>
+        <div class="tools-grid">
+          <div class="panel-box">
+            <h3>Recent Events</h3>
+            <ul id="event-feed" class="event-feed" aria-live="off"></ul>
+          </div>
+
+          <div class="panel-box">
+            <h3>Tracker Options &amp; Test Tools</h3>
+
+            <div class="options-stack">
+              <label class="checkbox-row" for="include-anon-checkbox">
+                <input type="checkbox" id="include-anon-checkbox">
+                <span>Include anonymous gift subs in Subs list</span>
+              </label>
+
+              <div class="field-group">
+                <label for="copy-format-select" class="field-label">Copy List format</label>
+                <select id="copy-format-select">
+                  <option value="amounts">Username: Amount (e.g. Alice: 5 subs)</option>
+                  <option value="names">Usernames only (one per line)</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="ignored-users-input" class="field-label">Ignored usernames (comma-separated, e.g. bots)</label>
+                <div class="inline-control-row">
+                  <input id="ignored-users-input" type="text" placeholder="nightbot, streamelements" spellcheck="false">
+                  <button type="button" id="save-ignored-btn" class="btn btn-secondary">Apply</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sim-box">
+              <p class="sim-label">Simulate events (offline test):</p>
+              <div class="sim-buttons">
+                <button type="button" class="btn btn-secondary" data-sim="sub">+1 Sub</button>
+                <button type="button" class="btn btn-secondary" data-sim="giftbomb">+5 Gift Bomb</button>
+                <button type="button" class="btn btn-secondary" data-sim="bits">+500 Bits</button>
+                <button type="button" class="btn btn-secondary" data-sim="chat">+Chat Msg</button>
+                <button type="button" class="btn btn-secondary" data-sim="viewtime">+5m View Time</button>
+                <button type="button" class="btn btn-secondary" data-sim="command">+!join Cmd</button>
+              </div>
+            </div>
+
+            <div class="backup-row">
+              <button type="button" id="export-json-btn" class="btn btn-ghost">Export JSON</button>
+              <label class="btn btn-ghost file-import-label" for="import-json-input">
+                Import JSON
+                <input type="file" id="import-json-input" accept="application/json" class="visually-hidden">
+              </label>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <footer class="site-footer" id="site-footer">
+    <p>Static client-side app — channel events come directly from Twitch public IRC WebSockets and all state is saved in browser cookies.</p>
+  </footer>
+
+  <!-- Destructive Reset Confirmation Dialog -->
+  <dialog id="reset-dialog" aria-labelledby="reset-dialog-title" closedby="any">
+    <h1 id="reset-dialog-title">Confirm Reset</h1>
+    <p id="reset-dialog-message" class="dialog-message"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+      <button value="confirm" id="reset-confirm-btn" class="btn btn-danger">Yes, Reset Data</button>
+    </form>
+  </dialog>
+
+  <!-- OBS / Streamlabs Overlay Generator Dialog -->
+  <dialog id="overlay-dialog" aria-labelledby="overlay-dialog-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="overlay-dialog-title">OBS &amp; Streamlabs Overlay Setup</h1>
+      <button type="button" class="btn btn-ghost dialog-close-btn" command="close" commandfor="overlay-dialog" aria-label="Close overlay dialog">✕</button>
+    </div>
+
+    <div class="overlay-config-grid">
+      <div class="field-group">
+        <label for="obs-mode-select" class="field-label">Overlay Type</label>
+        <select id="obs-mode-select">
+          <option value="roulette">Roulette Wheel (roulette.html)</option>
+          <option value="tracker">Live Leaderboard Tracker (index.html)</option>
+        </select>
+      </div>
+
+      <div class="field-group" id="obs-category-wrap">
+        <label for="obs-category-select" class="field-label">Roulette Category</label>
+        <select id="obs-category-select">
+          <option value="subs">Subs &amp; Gift Subs</option>
+          <option value="bits">Bits Donated</option>
+          <option value="chat">Chat Characters</option>
+          <option value="viewtime">Viewer Time</option>
+          <option value="command">Chat Command (!join)</option>
+        </select>
+      </div>
+
+      <fieldset class="field-group" id="obs-tracker-cats-wrap" hidden>
+        <legend class="field-label">Tracker Sections to Display</legend>
+        <div class="checkbox-inline-group">
+          <label class="checkbox-row"><input type="checkbox" value="subs" class="obs-cat-check" checked><span>Subs</span></label>
+          <label class="checkbox-row"><input type="checkbox" value="bits" class="obs-cat-check" checked><span>Bits</span></label>
+          <label class="checkbox-row"><input type="checkbox" value="chat" class="obs-cat-check" checked><span>Chat</span></label>
+          <label class="checkbox-row"><input type="checkbox" value="viewtime" class="obs-cat-check" checked><span>View Time</span></label>
+          <label class="checkbox-row"><input type="checkbox" value="command" class="obs-cat-check" checked><span>Command</span></label>
+        </div>
+      </fieldset>
+
+      <div class="field-group">
+        <label for="obs-bg-select" class="field-label">Overlay Background</label>
+        <select id="obs-bg-select">
+          <option value="transparent">Transparent (OBS / Streamlabs default)</option>
+          <option value="dark-glass">Dark Translucent Glass</option>
+          <option value="chroma-green">Chroma Key Green (#00FF00)</option>
+          <option value="chroma-blue">Chroma Key Blue (#0000FF)</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="obs-channel-input" class="field-label">Auto-connect Channel (optional for standalone OBS)</label>
+        <input id="obs-channel-input" type="text" placeholder="e.g. shroud" spellcheck="false">
+      </div>
+
+      <div class="field-group" id="obs-weighted-wrap">
+        <label for="obs-weight-select" class="field-label">Roulette Chance Mode</label>
+        <select id="obs-weight-select">
+          <option value="1">Weighted by category amount</option>
+          <option value="0">Equal chance (everyone same)</option>
+        </select>
+      </div>
+
+      <label class="checkbox-row" for="obs-snapshot-checkbox">
+        <input type="checkbox" id="obs-snapshot-checkbox" checked>
+        <span>Transfer current entries directly in URL (for pasting straight into OBS / Streamlabs)</span>
+      </label>
+
+      <div class="field-group">
+        <label for="obs-url-output" class="field-label">Generated Browser Source URL</label>
+        <div class="inline-control-row">
+          <input id="obs-url-output" type="url" readonly>
+          <span class="copy">
+            <button
+              type="button"
+              class="copy-button btn btn-primary"
+              command="--copy"
+              commandfor="obs-url-output"
+            >
+              <span>Copy URL<span class="visually-hidden"> for OBS Browser Source</span></span>
+            </button>
+            <span class="tip" role="status"></span>
+          </span>
+        </div>
+      </div>
+
+      <ol class="obs-steps">
+        <li>In OBS Studio or Streamlabs Desktop, add a <strong>Browser</strong> source and paste the URL above (e.g. <code>900×900</code> for Roulette, <code>1200×650</code> for Tracker).</li>
+        <li>To click the center <strong>ROLL</strong> button inside OBS, right-click the Browser source and choose <strong>Interact</strong>.</li>
+        <li>Enable <strong>Control audio via OBS</strong> in source properties if you want wheel sound effects routed into your mixer.</li>
+      </ol>
+    </div>
+
+    <form method="dialog" class="dialog-actions">
+      <a id="obs-preview-link" href="./roulette.html?overlay=1" target="_blank" rel="noopener" class="btn btn-secondary">Preview Overlay</a>
+      <button value="close" class="btn btn-primary">Done</button>
+    </form>
+  </dialog>
+
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module" src="./src/dashboard.js"></script>
+</body>
+</html>

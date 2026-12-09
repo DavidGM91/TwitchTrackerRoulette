@@ -1,0 +1,1254 @@
+import { encodeCompactPayload } from './compression.js';
+import {
+  CATEGORY_IDS,
+  CATEGORY_META,
+  CHAT_MESSAGE_DEFS,
+  CHAT_MESSAGE_IDS,
+  SAFE_COOKIE_BUDGET_BYTES,
+  TrackerCookieStore,
+  applyTrackedAmount,
+  encodeUrlSnapshotEntries,
+  encodeUrlSnapshotFromParticipants,
+  formatCategoryAmount,
+  formatCategoryClipboardList,
+  formatDuration,
+  getCommandParticipants,
+  getSortedParticipants,
+  normalizeChannelName,
+  normalizeCommandTrigger,
+} from './cookie-store.js';
+import {
+  TwitchChatAnnouncer,
+  beginTwitchPkceLogin,
+  completeTwitchAuthRedirect,
+  getCleanRedirectUri,
+  loadStoredClientId,
+  saveStoredClientId,
+  signOutTwitchAuth,
+} from './twitch-chat.js';
+import { TwitchIrcClient, ViewerTimeTracker } from './twitch-irc.js';
+import {
+  announcePolite,
+  applyOverlayDocumentState,
+  applyTheme,
+  formatInteger,
+  initCopyButtons,
+  parseUrlOptions,
+  setupDialogClosedByFallback,
+} from './ui-helpers.js';
+
+const THEME_ORDER = ['auto', 'dark', 'light'];
+const THEME_LABELS = {
+  auto: 'Theme: Auto',
+  dark: 'Theme: Dark',
+  light: 'Theme: Light',
+};
+
+const urlOptions = parseUrlOptions();
+const store = new TrackerCookieStore();
+let state = store.load();
+
+// Apply URL channel override if provided (e.g. standalone OBS tracker overlay)
+if (urlOptions.channel) {
+  const normalizedUrlChannel = normalizeChannelName(urlOptions.channel);
+  if (normalizedUrlChannel && normalizedUrlChannel !== state.channel) {
+    state.channel = normalizedUrlChannel;
+  }
+}
+
+applyTheme(state.theme);
+applyOverlayDocumentState(urlOptions);
+setupDialogClosedByFallback();
+initCopyButtons();
+
+// DOM references
+const els = {
+  channelForm: document.getElementById('channel-form'),
+  channelInput: document.getElementById('channel-input'),
+  connectBtn: document.getElementById('connect-btn'),
+  disconnectBtn: document.getElementById('disconnect-btn'),
+  connectionStatus: document.getElementById('connection-status'),
+  connectionStatusText: document.getElementById('connection-status-text'),
+  cookieMeter: document.getElementById('cookie-meter'),
+  themeToggleBtn: document.getElementById('theme-toggle-btn'),
+  resetAllBtn: document.getElementById('reset-all-btn'),
+  storageWarning: document.getElementById('storage-warning'),
+  trimWarning: document.getElementById('trim-warning'),
+  overlayHud: document.getElementById('overlay-hud'),
+  overlayHudChannel: document.getElementById('overlay-hud-channel'),
+  overlayHudStatus: document.getElementById('overlay-hud-status'),
+  eventFeed: document.getElementById('event-feed'),
+  includeAnonCheckbox: document.getElementById('include-anon-checkbox'),
+  copyFormatSelect: document.getElementById('copy-format-select'),
+  ignoredUsersInput: document.getElementById('ignored-users-input'),
+  saveIgnoredBtn: document.getElementById('save-ignored-btn'),
+  commandEnabledCheckbox: document.getElementById('command-enabled-checkbox'),
+  commandTriggerInput: document.getElementById('command-trigger-input'),
+  commandMinWatchInput: document.getElementById('command-min-watch-input'),
+  commandHideIneligibleCheckbox: document.getElementById('command-hide-ineligible-checkbox'),
+  chatAuthPill: document.getElementById('chat-auth-pill'),
+  twitchClientIdInput: document.getElementById('twitch-client-id-input'),
+  oauthRedirectUriDisplay: document.getElementById('oauth-redirect-uri-display'),
+  twitchSigninBtn: document.getElementById('twitch-signin-btn'),
+  twitchSignoutBtn: document.getElementById('twitch-signout-btn'),
+  twitchTestMsgBtn: document.getElementById('twitch-test-msg-btn'),
+  chatAuthStatus: document.getElementById('chat-auth-status'),
+  chatMessagesList: document.getElementById('chat-messages-list'),
+  enableAllMsgsBtn: document.getElementById('enable-all-msgs-btn'),
+  disableAllMsgsBtn: document.getElementById('disable-all-msgs-btn'),
+  exportJsonBtn: document.getElementById('export-json-btn'),
+  importJsonInput: document.getElementById('import-json-input'),
+  resetDialog: document.getElementById('reset-dialog'),
+  resetDialogTitle: document.getElementById('reset-dialog-title'),
+  resetDialogMessage: document.getElementById('reset-dialog-message'),
+  overlayDialog: document.getElementById('overlay-dialog'),
+  obsModeSelect: document.getElementById('obs-mode-select'),
+  obsCategoryWrap: document.getElementById('obs-category-wrap'),
+  obsCategorySelect: document.getElementById('obs-category-select'),
+  obsTrackerCatsWrap: document.getElementById('obs-tracker-cats-wrap'),
+  obsBgSelect: document.getElementById('obs-bg-select'),
+  obsChannelInput: document.getElementById('obs-channel-input'),
+  obsWeightedWrap: document.getElementById('obs-weighted-wrap'),
+  obsWeightSelect: document.getElementById('obs-weight-select'),
+  obsSnapshotCheckbox: document.getElementById('obs-snapshot-checkbox'),
+  obsUrlOutput: document.getElementById('obs-url-output'),
+  obsPreviewLink: document.getElementById('obs-preview-link'),
+  srAnnouncer: document.getElementById('sr-announcer'),
+};
+
+const feedItems = [];
+let saveTimer = null;
+let pendingResetTarget = null;
+let copyFormat = 'amounts';
+let simCounter = 0;
+let viewTimeTickTimer = null;
+
+function creditViewerTime(login, displayName, seconds) {
+  if (!login || seconds <= 0 || isUserIgnored(login)) return;
+  applyTrackedAmount(state, { category: 'viewtime', login, displayName, amount: seconds });
+}
+
+const viewerTracker = new ViewerTimeTracker({
+  onCredit: creditViewerTime,
+  isIgnored: (login) => isUserIgnored(login),
+});
+
+const chatAnnouncer = new TwitchChatAnnouncer({
+  onStatus: ({ ok, message }) => {
+    if (els.chatAuthStatus) {
+      els.chatAuthStatus.textContent = ok ? `Chat message status: ${message}` : `Chat send error: ${message}`;
+    }
+  },
+});
+
+function startViewTimeTicker() {
+  if (viewTimeTickTimer !== null) return;
+  viewTimeTickTimer = setInterval(() => {
+    const credited = viewerTracker.tick();
+    if (credited > 0) {
+      renderCategory('viewtime');
+      renderCategory('command');
+      scheduleSave({ immediate: false });
+    }
+  }, 10_000);
+}
+
+function stopViewTimeTicker({ flush = true } = {}) {
+  if (viewTimeTickTimer !== null) {
+    clearInterval(viewTimeTickTimer);
+    viewTimeTickTimer = null;
+  }
+  if (flush) {
+    const credited = viewerTracker.tick();
+    if (credited > 0) {
+      renderCategory('viewtime');
+      flushSave();
+    }
+  }
+  viewerTracker.reset();
+}
+
+function flushSave() {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  const metrics = store.save(state, { broadcast: true });
+  updateStorageIndicator(metrics);
+}
+
+function scheduleSave({ immediate = false } = {}) {
+  if (immediate) {
+    flushSave();
+    return;
+  }
+  if (saveTimer !== null) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    flushSave();
+  }, 400);
+}
+
+function updateStorageIndicator(metrics = null) {
+  const bytes = metrics?.totalBytes ?? store.lastTotalBytes ?? 0;
+  const trimmed = metrics?.trimmedCount ?? store.lastTrimmedCount ?? 0;
+  const kb = (bytes / 1024).toFixed(1);
+  const maxKb = (SAFE_COOKIE_BUDGET_BYTES / 1024).toFixed(1);
+  const prefix = store.storageMode === 'cookies' ? 'Cookies' : 'Fallback';
+  els.cookieMeter.textContent = `${prefix}: ${kb} KB / ${maxKb} KB`;
+
+  if (trimmed > 0) {
+    els.trimWarning.hidden = false;
+    els.trimWarning.textContent = `Cookie budget reached (${maxKb} KB safe limit): ${trimmed} lowest-score entries were trimmed to keep GitHub Pages headers safe.`;
+  } else {
+    els.trimWarning.hidden = true;
+  }
+}
+
+function pushFeedItem(evt, { simulated = false } = {}) {
+  const now = new Date();
+  const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  feedItems.unshift({
+    id: `${Date.now()}-${Math.random()}`,
+    category: evt.category,
+    displayName: evt.displayName,
+    detail: evt.detail,
+    timeStr,
+    simulated,
+  });
+  if (feedItems.length > 25) {
+    feedItems.length = 25;
+  }
+  renderEventFeed();
+}
+
+function renderEventFeed() {
+  if (!els.eventFeed) return;
+  if (feedItems.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'feed-empty';
+    empty.textContent = 'No events tracked yet. Connect to a live channel or use the simulator.';
+    els.eventFeed.replaceChildren(empty);
+    return;
+  }
+
+  const nodes = feedItems.map((item) => {
+    const li = document.createElement('li');
+    li.className = 'feed-item';
+
+    const tag = document.createElement('span');
+    tag.className = `feed-tag feed-tag-${item.category}`;
+    tag.textContent = CATEGORY_META[item.category].shortLabel;
+
+    const text = document.createElement('span');
+    text.className = 'feed-text';
+    const userStrong = document.createElement('strong');
+    userStrong.textContent = item.displayName;
+    text.append(userStrong, ` — ${item.detail}`);
+    if (item.simulated) {
+      const simBadge = document.createElement('span');
+      simBadge.className = 'sim-pill';
+      simBadge.textContent = 'sim';
+      text.append(' ', simBadge);
+    }
+
+    const time = document.createElement('time');
+    time.className = 'feed-time';
+    time.textContent = item.timeStr;
+
+    li.append(tag, text, time);
+    return li;
+  });
+
+  els.eventFeed.replaceChildren(...nodes);
+}
+
+function isUserIgnored(login) {
+  if (!login) return false;
+  return state.ignoredUsers.includes(login.toLowerCase());
+}
+
+function handleTrackedEvent(evt, { simulated = false } = {}) {
+  if (!evt || !CATEGORY_IDS.includes(evt.category)) return;
+  if (evt.isAnonymous && !state.includeAnonymous) {
+    pushFeedItem({ ...evt, detail: `${evt.detail} (ignored anon)` }, { simulated });
+    return;
+  }
+  if (isUserIgnored(evt.login)) {
+    return;
+  }
+
+  const wasCommandRegistered =
+    evt.category === 'command' && Boolean(state.categories.command[evt.login]);
+
+  applyTrackedAmount(state, evt);
+
+  pushFeedItem(evt, { simulated });
+  if (!evt.isAnonymous && !simulated) {
+    viewerTracker.noteActivity(evt.login, evt.displayName);
+  }
+  renderCategory(evt.category);
+  if (evt.category === 'viewtime') {
+    renderCategory('command');
+  }
+  scheduleSave({ immediate: evt.category !== 'chat' && evt.category !== 'viewtime' });
+
+  // Dispatch optional streamer-selected Twitch chat messages (skip offline simulations & self-messages)
+  if (!simulated && state.channel && chatAnnouncer.isSignedIn()) {
+    const selfLogin = chatAnnouncer.auth?.login;
+    if (selfLogin && selfLogin === evt.login) {
+      return;
+    }
+
+    if (evt.category === 'subs') {
+      chatAnnouncer.enqueueOptional({
+        channel: state.channel,
+        messageId: 'subThanks',
+        chatMessagesConfig: state.chatMessages,
+        vars: {
+          user: evt.displayName,
+          amount: formatCategoryAmount('subs', evt.amount),
+          detail: evt.detail,
+        },
+      });
+    } else if (evt.category === 'bits') {
+      chatAnnouncer.enqueueOptional({
+        channel: state.channel,
+        messageId: 'bitsThanks',
+        chatMessagesConfig: state.chatMessages,
+        vars: {
+          user: evt.displayName,
+          amount: formatCategoryAmount('bits', evt.amount),
+          detail: evt.detail,
+        },
+      });
+    } else if (evt.category === 'command') {
+      const watchSec = state.categories.viewtime[evt.login]?.amount || 0;
+      const watchedMin = Math.floor(watchSec / 60);
+      const minWatch = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
+      const eligible = watchSec >= minWatch * 60;
+
+      if (eligible && !wasCommandRegistered) {
+        chatAnnouncer.enqueueOptional({
+          channel: state.channel,
+          messageId: 'commandJoined',
+          chatMessagesConfig: state.chatMessages,
+          vars: {
+            user: evt.displayName,
+            command: state.commandTrigger || '!join',
+            watched: watchedMin,
+            min_watch: minWatch,
+            category: 'Chat Command',
+          },
+        });
+      } else if (!eligible) {
+        chatAnnouncer.enqueueOptional({
+          channel: state.channel,
+          messageId: 'commandBelowMin',
+          chatMessagesConfig: state.chatMessages,
+          cooldownKey: `below:${evt.login}`,
+          cooldownMs: 60_000,
+          vars: {
+            user: evt.displayName,
+            command: state.commandTrigger || '!join',
+            watched: watchedMin,
+            min_watch: minWatch,
+          },
+        });
+      }
+    }
+  }
+}
+
+function renderCategory(categoryId) {
+  const meta = CATEGORY_META[categoryId];
+  const isCommand = categoryId === 'command';
+  const weighted = isCommand
+    ? state.weighted[categoryId] === true
+    : state.weighted[categoryId] !== false;
+
+  const allCommandRows = isCommand
+    ? getCommandParticipants(state, { weighted, includeIneligible: true })
+    : null;
+  const eligibleParticipants = isCommand
+    ? allCommandRows.filter((entry) => entry.eligible)
+    : getSortedParticipants(state.categories[categoryId], { weighted });
+  const displayParticipants = isCommand
+    ? state.commandHideIneligible !== false
+      ? eligibleParticipants
+      : allCommandRows
+    : eligibleParticipants;
+
+  const totalAmount = eligibleParticipants.reduce((sum, p) => sum + p.amount, 0);
+
+  const statsEl = document.getElementById(`stats-${categoryId}`);
+  const listEl = document.getElementById(`list-${categoryId}`);
+  const rollLink = document.getElementById(`roll-link-${categoryId}`);
+  const obsRollLink = document.getElementById(`obs-roll-link-${categoryId}`);
+  const copyObsUrlEl = document.getElementById(`copy-obs-url-${categoryId}`);
+  const copySourceEl = document.getElementById(`copy-source-${categoryId}`);
+  const cardEl = document.getElementById(`card-${categoryId}`);
+
+  if (cardEl && urlOptions.overlay) {
+    cardEl.hidden = !urlOptions.categories.includes(categoryId);
+  }
+
+  if (isCommand) {
+    const cmdLabel = state.commandTrigger || '!join';
+    const minMin = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
+    const pendingCount = allCommandRows.length - eligibleParticipants.length;
+    const minSuffix = minMin > 0 ? ` · Min ${minMin}m watch` : '';
+    const pendingSuffix = pendingCount > 0 ? ` (${pendingCount} below min)` : '';
+    statsEl.textContent = `${formatInteger(eligibleParticipants.length)} eligible${pendingSuffix} · ${cmdLabel}${minSuffix}`;
+  } else {
+    const countLabel = eligibleParticipants.length === 1 ? 'participant' : 'participants';
+    const totalFormatted = formatCategoryAmount(categoryId, totalAmount);
+    if (categoryId === 'viewtime' && viewerTracker.activeCount > 0 && !urlOptions.overlay) {
+      statsEl.textContent = `${formatInteger(eligibleParticipants.length)} ${countLabel} · ${viewerTracker.activeCount} active · ${totalFormatted}`;
+    } else {
+      statsEl.textContent = `${formatInteger(eligibleParticipants.length)} ${countLabel} · ${totalFormatted}`;
+    }
+  }
+
+  // Keep Roll link synced with weighting choice and current channel
+  const rollUrl = new URL('./roulette.html', window.location.href);
+  rollUrl.searchParams.set('category', categoryId);
+  rollUrl.searchParams.set('weighted', weighted ? '1' : '0');
+  if (state.channel) {
+    rollUrl.searchParams.set('channel', state.channel);
+  }
+  if (isCommand) {
+    if (state.commandTrigger) rollUrl.searchParams.set('cmd', state.commandTrigger);
+    if (state.commandMinWatchMinutes > 0) {
+      rollUrl.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
+    }
+  }
+  rollLink.href = rollUrl.toString();
+
+  // Keep OBS-only Roulette URL synced with direct data snapshot in query string
+  const obsUrl = new URL('./roulette.html', window.location.href);
+  obsUrl.searchParams.set('overlay', '1');
+  obsUrl.searchParams.set('bg', 'transparent');
+  obsUrl.searchParams.set('category', categoryId);
+  obsUrl.searchParams.set('weighted', weighted ? '1' : '0');
+  if (state.channel) {
+    obsUrl.searchParams.set('channel', state.channel);
+  }
+  if (isCommand) {
+    if (state.commandTrigger) obsUrl.searchParams.set('cmd', state.commandTrigger);
+    if (state.commandMinWatchMinutes > 0) {
+      obsUrl.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
+    }
+  }
+  const encodedSnapshot = isCommand
+    ? encodeUrlSnapshotFromParticipants(eligibleParticipants)
+    : encodeUrlSnapshotEntries(state.categories[categoryId]);
+  if (encodedSnapshot) {
+    obsUrl.searchParams.set('data', encodedSnapshot);
+  }
+  const obsUrlStr = obsUrl.toString();
+  if (obsRollLink) obsRollLink.href = obsUrlStr;
+  if (copyObsUrlEl) copyObsUrlEl.textContent = obsUrlStr;
+
+  // Keep hidden copy source synced
+  copySourceEl.textContent = formatCategoryClipboardList(
+    categoryId,
+    isCommand ? state : state.categories[categoryId],
+    { format: copyFormat },
+  );
+
+  // Sync weighting radio controls
+  const radioName = `weight-${categoryId}`;
+  const targetVal = weighted ? 'weighted' : 'equal';
+  for (const radio of document.querySelectorAll(`input[name="${radioName}"]`)) {
+    radio.checked = radio.value === targetVal;
+  }
+
+  // Render list
+  if (displayParticipants.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'leaderboard-empty';
+    empty.textContent = isCommand
+      ? `No eligible users for ${state.commandTrigger || '!join'} yet.`
+      : `No ${meta.shortLabel.toLowerCase()} tracked yet.`;
+    listEl.replaceChildren(empty);
+    return;
+  }
+
+  const maxVisible = urlOptions.overlay ? urlOptions.maxItems : displayParticipants.length;
+  const visible = displayParticipants.slice(0, maxVisible);
+
+  const rowNodes = visible.map((entry, idx) => {
+    const li = document.createElement('li');
+    li.className = entry.eligible === false ? 'leaderboard-row row-ineligible' : 'leaderboard-row';
+
+    const rank = document.createElement('span');
+    rank.className = 'row-rank';
+    rank.textContent = String(idx + 1);
+
+    const main = document.createElement('div');
+    main.className = 'row-main';
+
+    const topLine = document.createElement('div');
+    topLine.className = 'row-top';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'row-name';
+    nameSpan.textContent = entry.displayName;
+
+    const metricsSpan = document.createElement('span');
+    metricsSpan.className = 'row-metrics';
+    if (isCommand) {
+      const watchText = `${entry.watchMinutes}m watched`;
+      if (!entry.eligible) {
+        metricsSpan.textContent = `${watchText} · below ${state.commandMinWatchMinutes}m min`;
+      } else {
+        const pct = entry.chancePercent >= 10 || entry.chancePercent === 0
+          ? entry.chancePercent.toFixed(1)
+          : entry.chancePercent.toFixed(2);
+        metricsSpan.textContent = `${watchText} (${pct}%)`;
+      }
+    } else {
+      const pct = entry.chancePercent >= 10 || entry.chancePercent === 0
+        ? entry.chancePercent.toFixed(1)
+        : entry.chancePercent.toFixed(2);
+      metricsSpan.textContent = `${formatCategoryAmount(categoryId, entry.amount)} (${pct}%)`;
+    }
+
+    topLine.append(nameSpan, metricsSpan);
+
+    const barTrack = document.createElement('div');
+    barTrack.className = 'row-bar-track';
+    barTrack.setAttribute('aria-hidden', 'true');
+    const barFill = document.createElement('div');
+    barFill.className = `row-bar-fill row-bar-${categoryId}`;
+    barFill.style.setProperty('--fill-pct', `${Math.max(2, Math.min(100, entry.chancePercent))}%`);
+    barTrack.append(barFill);
+
+    main.append(topLine, barTrack);
+
+    li.append(rank, main);
+
+    if (!urlOptions.overlay) {
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'row-remove-btn';
+      removeBtn.textContent = '×';
+      removeBtn.setAttribute('aria-label', `Remove ${entry.displayName} from ${meta.label}`);
+      removeBtn.addEventListener('click', () => {
+        delete state.categories[categoryId][entry.login];
+        renderCategory(categoryId);
+        scheduleSave({ immediate: true });
+        announcePolite(els.srAnnouncer, `Removed ${entry.displayName} from ${meta.label}.`);
+      });
+      li.append(removeBtn);
+    }
+
+    return li;
+  });
+
+  listEl.replaceChildren(...rowNodes);
+}
+
+function renderAllCategories() {
+  for (const catId of CATEGORY_IDS) {
+    renderCategory(catId);
+  }
+}
+
+function renderChatAnnouncementsUI() {
+  if (els.oauthRedirectUriDisplay) {
+    els.oauthRedirectUriDisplay.textContent = getCleanRedirectUri();
+  }
+  if (els.twitchClientIdInput && !els.twitchClientIdInput.value) {
+    els.twitchClientIdInput.value = loadStoredClientId();
+  }
+
+  const signedIn = chatAnnouncer.isSignedIn();
+  if (els.chatAuthPill) {
+    els.chatAuthPill.textContent = signedIn
+      ? `Signed in as @${chatAnnouncer.auth.login || 'twitch_user'}`
+      : 'Signed out (read-only)';
+    els.chatAuthPill.dataset.state = signedIn ? 'connected' : 'disconnected';
+  }
+  if (els.twitchSignoutBtn) {
+    els.twitchSignoutBtn.hidden = !signedIn;
+  }
+  if (els.twitchSigninBtn) {
+    els.twitchSigninBtn.textContent = signedIn ? 'Reconnect Twitch' : 'Sign In with Twitch';
+  }
+
+  if (!els.chatMessagesList) return;
+
+  const nodes = CHAT_MESSAGE_IDS.map((id) => {
+    const def = CHAT_MESSAGE_DEFS[id];
+    const current = state.chatMessages?.[id] || {
+      enabled: false,
+      template: def.defaultTemplate,
+    };
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'chat-msg-item';
+
+    const checkRow = document.createElement('label');
+    checkRow.className = 'checkbox-row compact-check';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = Boolean(current.enabled);
+    check.dataset.msgEnable = id;
+
+    const titleSpan = document.createElement('span');
+    const strong = document.createElement('strong');
+    strong.textContent = def.label;
+    titleSpan.append(strong, ` — ${def.description}`);
+    checkRow.append(check, titleSpan);
+
+    const inputRow = document.createElement('div');
+    inputRow.className = 'inline-control-row';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = current.template || def.defaultTemplate;
+    input.maxLength = 300;
+    input.setAttribute('aria-label', `${def.label} message template`);
+    input.dataset.msgTemplate = id;
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'btn btn-ghost';
+    resetBtn.textContent = 'Default';
+    resetBtn.dataset.msgReset = id;
+
+    inputRow.append(input, resetBtn);
+    wrapper.append(checkRow, inputRow);
+    return wrapper;
+  });
+
+  els.chatMessagesList.replaceChildren(...nodes);
+}
+
+function renderControlState() {
+  els.channelInput.value = state.channel;
+  els.themeToggleBtn.textContent = THEME_LABELS[state.theme] || THEME_LABELS.auto;
+  els.includeAnonCheckbox.checked = Boolean(state.includeAnonymous);
+  els.ignoredUsersInput.value = state.ignoredUsers.join(', ');
+  if (els.commandEnabledCheckbox) {
+    els.commandEnabledCheckbox.checked = state.commandEnabled !== false;
+  }
+  if (els.commandTriggerInput) {
+    els.commandTriggerInput.value = state.commandTrigger || '!join';
+  }
+  if (els.commandMinWatchInput) {
+    els.commandMinWatchInput.value = String(Math.max(0, Number(state.commandMinWatchMinutes) || 0));
+  }
+  if (els.commandHideIneligibleCheckbox) {
+    els.commandHideIneligibleCheckbox.checked = state.commandHideIneligible !== false;
+  }
+  if (els.obsChannelInput && !els.obsChannelInput.value) {
+    els.obsChannelInput.value = state.channel;
+  }
+  updateStorageIndicator();
+  renderAllCategories();
+  renderEventFeed();
+  renderChatAnnouncementsUI();
+  updateObsGeneratedUrl();
+}
+
+// Twitch IRC Client wiring
+const irc = new TwitchIrcClient({
+  getCommandOptions: () => ({
+    commandEnabled: state.commandEnabled !== false,
+    commandTrigger: state.commandTrigger || '!join',
+  }),
+  onStatus: ({ state: connState, channel, message }) => {
+    els.connectionStatus.dataset.state = connState;
+    els.connectionStatusText.textContent = message;
+    const isActive = connState === 'connected' || connState === 'connecting' || connState === 'reconnecting';
+    els.disconnectBtn.hidden = !isActive;
+    els.connectBtn.textContent = isActive ? 'Switch' : 'Connect';
+
+    if (connState === 'connected') {
+      startViewTimeTicker();
+    } else if (connState === 'disconnected' || connState === 'error') {
+      stopViewTimeTicker({ flush: true });
+    }
+
+    if (els.overlayHud) {
+      els.overlayHud.hidden = !urlOptions.overlay;
+      els.overlayHudChannel.textContent = channel ? `#${channel}` : 'No channel';
+      els.overlayHudStatus.textContent = message;
+    }
+  },
+  onPresence: (presence) => {
+    const beforeCount = viewerTracker.activeCount;
+    viewerTracker.applyPresence(presence);
+    if (presence.action === 'names') {
+      // Seed 1s immediately so newly detected viewers appear in Viewer Time list right away
+      for (const login of presence.logins) {
+        if (!isUserIgnored(login) && !state.categories.viewtime[login]) {
+          creditViewerTime(login, login, 1);
+        }
+      }
+      renderCategory('viewtime');
+      scheduleSave({ immediate: false });
+      pushFeedItem({
+        category: 'viewtime',
+        displayName: `${presence.logins.length} viewers`,
+        detail: 'Detected in chat room',
+      });
+    } else if (viewerTracker.activeCount !== beforeCount) {
+      renderCategory('viewtime');
+    }
+  },
+  onRoomId: (ch, roomId) => {
+    chatAnnouncer.rememberRoomId(ch, roomId);
+  },
+  onEvent: (evt) => handleTrackedEvent(evt),
+  onNotice: ({ message }) => {
+    announcePolite(els.srAnnouncer, message);
+  },
+});
+
+// Event Listeners
+els.channelForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const clean = normalizeChannelName(els.channelInput.value);
+  if (!clean) {
+    els.channelInput.setCustomValidity('Enter a valid Twitch username (letters, numbers, underscores).');
+    els.channelInput.reportValidity();
+    return;
+  }
+  els.channelInput.setCustomValidity('');
+  state.channel = clean;
+  els.channelInput.value = clean;
+  if (els.obsChannelInput) {
+    els.obsChannelInput.value = clean;
+    updateObsGeneratedUrl();
+  }
+  scheduleSave({ immediate: true });
+  renderAllCategories();
+  stopViewTimeTicker({ flush: true });
+  irc.connect(clean);
+});
+
+els.channelInput.addEventListener('input', () => {
+  els.channelInput.setCustomValidity('');
+});
+
+els.disconnectBtn.addEventListener('click', () => {
+  irc.disconnect();
+});
+
+// Weighting radio toggles per category
+for (const catId of CATEGORY_IDS) {
+  const radioName = `weight-${catId}`;
+  for (const radio of document.querySelectorAll(`input[name="${radioName}"]`)) {
+    radio.addEventListener('change', (event) => {
+      state.weighted[catId] = event.target.value === 'weighted';
+      renderCategory(catId);
+      scheduleSave({ immediate: true });
+      updateObsGeneratedUrl();
+    });
+  }
+}
+
+// Roll Roulette, Open OBS, & Copy OBS URL: ensure latest state (including elapsed viewtime) is flushed first
+for (const catId of CATEGORY_IDS) {
+  const flushCategoryBeforeOpen = () => {
+    if (catId === 'viewtime' && viewerTracker.tick() > 0) {
+      renderCategory('viewtime');
+    } else if (catId === 'viewtime') {
+      renderCategory('viewtime');
+    }
+    flushSave();
+  };
+  document.getElementById(`roll-link-${catId}`)?.addEventListener('click', flushCategoryBeforeOpen);
+  document.getElementById(`obs-roll-link-${catId}`)?.addEventListener('click', flushCategoryBeforeOpen);
+  const copyObsBtn = document.querySelector(`button[commandfor="copy-obs-url-${catId}"]`);
+  copyObsBtn?.addEventListener('pointerdown', flushCategoryBeforeOpen);
+  copyObsBtn?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') flushCategoryBeforeOpen();
+  });
+}
+
+// Reset warning dialog logic
+function openResetDialog(target) {
+  pendingResetTarget = target;
+  if (target === 'all') {
+    const totalSubs = Object.keys(state.categories.subs).length;
+    const totalBits = Object.keys(state.categories.bits).length;
+    const totalChat = Object.keys(state.categories.chat).length;
+    const totalViewTime = Object.keys(state.categories.viewtime).length;
+    const totalCommand = Object.keys(state.categories.command).length;
+    els.resetDialogTitle.textContent = 'Reset All Tracked Data?';
+    els.resetDialogMessage.textContent = `Warning: This will permanently clear all tracked entries from cookies (${totalSubs} in Subs & Gift Subs, ${totalBits} in Bits Donated, ${totalChat} in Chat Characters, ${totalViewTime} in Viewer Time, and ${totalCommand} in Chat Command). This action cannot be undone.`;
+  } else if (target === 'command') {
+    const totalCommand = Object.keys(state.categories.command).length;
+    els.resetDialogTitle.textContent = 'Reset Chat Command List?';
+    els.resetDialogMessage.textContent = `Warning: This will permanently delete ${formatInteger(totalCommand)} tracked ${totalCommand === 1 ? 'entry' : 'entries'} from Chat Command (${state.commandTrigger || '!join'}) and remove them from cookies. This action cannot be undone.`;
+  } else {
+    const meta = CATEGORY_META[target];
+    const entries = Object.values(state.categories[target]);
+    const total = entries.reduce((sum, e) => sum + e.amount, 0);
+    const totalFormatted = formatCategoryAmount(target, total);
+    els.resetDialogTitle.textContent = `Reset ${meta.label}?`;
+    els.resetDialogMessage.textContent = `Warning: This will permanently delete ${formatInteger(entries.length)} tracked ${entries.length === 1 ? 'entry' : 'entries'} (${totalFormatted}) from ${meta.label} and remove them from cookies. This action cannot be undone.`;
+  }
+  els.resetDialog.returnValue = '';
+  els.resetDialog.showModal();
+}
+
+for (const btn of document.querySelectorAll('[data-reset-category]')) {
+  btn.addEventListener('click', () => {
+    openResetDialog(btn.getAttribute('data-reset-category'));
+  });
+}
+
+els.resetAllBtn.addEventListener('click', () => {
+  openResetDialog('all');
+});
+
+els.resetDialog.addEventListener('close', () => {
+  const choice = els.resetDialog.returnValue;
+  els.resetDialog.returnValue = '';
+  if (choice !== 'confirm' || !pendingResetTarget) {
+    pendingResetTarget = null;
+    return;
+  }
+
+  if (pendingResetTarget === 'all') {
+    state.categories = { subs: {}, bits: {}, chat: {}, viewtime: {}, command: {} };
+    feedItems.length = 0;
+    renderEventFeed();
+    announcePolite(els.srAnnouncer, 'All tracked categories have been reset.');
+  } else if (CATEGORY_IDS.includes(pendingResetTarget)) {
+    const label = CATEGORY_META[pendingResetTarget].label;
+    state.categories[pendingResetTarget] = {};
+    announcePolite(els.srAnnouncer, `${label} has been reset.`);
+  }
+
+  pendingResetTarget = null;
+  renderAllCategories();
+  flushSave();
+});
+
+// Theme cycle
+els.themeToggleBtn.addEventListener('click', () => {
+  const nextIndex = (THEME_ORDER.indexOf(state.theme) + 1) % THEME_ORDER.length;
+  state.theme = THEME_ORDER[nextIndex];
+  applyTheme(state.theme);
+  els.themeToggleBtn.textContent = THEME_LABELS[state.theme];
+  scheduleSave({ immediate: true });
+});
+
+// Options & copy format
+els.includeAnonCheckbox.addEventListener('change', (event) => {
+  state.includeAnonymous = event.target.checked;
+  scheduleSave({ immediate: true });
+});
+
+els.copyFormatSelect.addEventListener('change', (event) => {
+  copyFormat = event.target.value === 'names' ? 'names' : 'amounts';
+  renderAllCategories();
+});
+
+els.saveIgnoredBtn.addEventListener('click', () => {
+  state.ignoredUsers = els.ignoredUsersInput.value
+    .split(',')
+    .map((name) => normalizeChannelName(name))
+    .filter(Boolean);
+  els.ignoredUsersInput.value = state.ignoredUsers.join(', ');
+  scheduleSave({ immediate: true });
+  announcePolite(els.srAnnouncer, 'Updated ignored usernames list.');
+});
+
+// Chat command card controls
+els.commandEnabledCheckbox?.addEventListener('change', (event) => {
+  state.commandEnabled = event.target.checked;
+  renderCategory('command');
+  scheduleSave({ immediate: true });
+});
+
+els.commandTriggerInput?.addEventListener('change', (event) => {
+  const cleanCmd = normalizeCommandTrigger(event.target.value) || '!join';
+  state.commandTrigger = cleanCmd;
+  event.target.value = cleanCmd;
+  renderCategory('command');
+  scheduleSave({ immediate: true });
+  updateObsGeneratedUrl();
+});
+
+els.commandMinWatchInput?.addEventListener('input', (event) => {
+  const mins = Math.max(0, Math.round(Number(event.target.value) || 0));
+  state.commandMinWatchMinutes = mins;
+  renderCategory('command');
+  scheduleSave({ immediate: true });
+  updateObsGeneratedUrl();
+});
+
+els.commandHideIneligibleCheckbox?.addEventListener('change', (event) => {
+  state.commandHideIneligible = event.target.checked;
+  renderCategory('command');
+  scheduleSave({ immediate: true });
+});
+
+// Twitch Sign-In (PKCE) & Optional Chat Message controls
+els.twitchClientIdInput?.addEventListener('change', (event) => {
+  saveStoredClientId(event.target.value);
+});
+
+els.twitchSigninBtn?.addEventListener('click', async () => {
+  const clientId = els.twitchClientIdInput?.value?.trim() || '';
+  try {
+    await beginTwitchPkceLogin({ clientId });
+  } catch (err) {
+    if (els.chatAuthStatus) els.chatAuthStatus.textContent = err.message;
+  }
+});
+
+els.twitchSignoutBtn?.addEventListener('click', async () => {
+  await signOutTwitchAuth();
+  chatAnnouncer.reloadAuth();
+  renderChatAnnouncementsUI();
+  if (els.chatAuthStatus) els.chatAuthStatus.textContent = 'Signed out from Twitch.';
+});
+
+els.twitchTestMsgBtn?.addEventListener('click', async () => {
+  const targetChannel = state.channel || normalizeChannelName(els.channelInput?.value || '');
+  if (!targetChannel) {
+    if (els.chatAuthStatus) {
+      els.chatAuthStatus.textContent = 'Enter and connect to a Twitch channel first.';
+    }
+    return;
+  }
+  try {
+    await chatAnnouncer.sendImmediate(
+      targetChannel,
+      'Twitch Tracker Roulette connected for accessible chat announcements!',
+    );
+  } catch (err) {
+    if (els.chatAuthStatus) els.chatAuthStatus.textContent = `Test failed: ${err.message}`;
+  }
+});
+
+els.chatMessagesList?.addEventListener('change', (event) => {
+  const check = event.target.closest?.('input[data-msg-enable]');
+  if (check) {
+    const id = check.dataset.msgEnable;
+    state.chatMessages[id].enabled = check.checked;
+    scheduleSave({ immediate: true });
+    return;
+  }
+  const input = event.target.closest?.('input[data-msg-template]');
+  if (input) {
+    const id = input.dataset.msgTemplate;
+    state.chatMessages[id].template = input.value.trim() || CHAT_MESSAGE_DEFS[id].defaultTemplate;
+    input.value = state.chatMessages[id].template;
+    scheduleSave({ immediate: true });
+  }
+});
+
+els.chatMessagesList?.addEventListener('click', (event) => {
+  const btn = event.target.closest?.('button[data-msg-reset]');
+  if (!btn) return;
+  const id = btn.dataset.msgReset;
+  state.chatMessages[id].template = CHAT_MESSAGE_DEFS[id].defaultTemplate;
+  renderChatAnnouncementsUI();
+  scheduleSave({ immediate: true });
+});
+
+els.enableAllMsgsBtn?.addEventListener('click', () => {
+  for (const id of CHAT_MESSAGE_IDS) state.chatMessages[id].enabled = true;
+  renderChatAnnouncementsUI();
+  scheduleSave({ immediate: true });
+});
+
+els.disableAllMsgsBtn?.addEventListener('click', () => {
+  for (const id of CHAT_MESSAGE_IDS) state.chatMessages[id].enabled = false;
+  renderChatAnnouncementsUI();
+  scheduleSave({ immediate: true });
+});
+
+// Offline simulator controls
+const SIM_NAMES = [
+  'PixelPanda',
+  'NeonKnight',
+  'CozyComet',
+  'LofiFox',
+  'StarlightSam',
+  'TurboTaco',
+  'GlitchWizard',
+  'MapleMage',
+];
+
+for (const btn of document.querySelectorAll('[data-sim]')) {
+  btn.addEventListener('click', () => {
+    simCounter += 1;
+    const who = SIM_NAMES[simCounter % SIM_NAMES.length];
+    const login = who.toLowerCase();
+    const kind = btn.getAttribute('data-sim');
+
+    if (kind === 'sub') {
+      handleTrackedEvent(
+        { category: 'subs', login, displayName: who, amount: 1, isAnonymous: false, detail: 'Subscribed (Tier 1)' },
+        { simulated: true },
+      );
+    } else if (kind === 'giftbomb') {
+      handleTrackedEvent(
+        {
+          category: 'subs',
+          login,
+          displayName: who,
+          amount: 5,
+          isAnonymous: false,
+          detail: 'Gifted 5 community subs',
+        },
+        { simulated: true },
+      );
+    } else if (kind === 'bits') {
+      handleTrackedEvent(
+        { category: 'bits', login, displayName: who, amount: 500, isAnonymous: false, detail: 'Cheered 500 bits' },
+        { simulated: true },
+      );
+    } else if (kind === 'chat') {
+      const sample = 'GGs! That play was unreal hype!';
+      handleTrackedEvent(
+        {
+          category: 'chat',
+          login,
+          displayName: who,
+          amount: [...sample].length,
+          isAnonymous: false,
+          detail: `Chatted ${[...sample].length} chars`,
+        },
+        { simulated: true },
+      );
+    } else if (kind === 'viewtime') {
+      const seconds = 300;
+      handleTrackedEvent(
+        {
+          category: 'viewtime',
+          login,
+          displayName: who,
+          amount: seconds,
+          isAnonymous: false,
+          detail: `Watched ${formatDuration(seconds)}`,
+        },
+        { simulated: true },
+      );
+    } else if (kind === 'command') {
+      handleTrackedEvent(
+        {
+          category: 'command',
+          login,
+          displayName: who,
+          amount: 1,
+          isAnonymous: false,
+          detail: `Entered via ${state.commandTrigger || '!join'}`,
+        },
+        { simulated: true },
+      );
+    }
+  });
+}
+
+// JSON Export / Import backup
+els.exportJsonBtn.addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `twitch-tracker-${state.channel || 'backup'}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+els.importJsonInput.addEventListener('change', async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const imported = JSON.parse(text);
+    if (!imported || typeof imported !== 'object' || !imported.categories) {
+      throw new Error('Invalid backup format');
+    }
+    for (const catId of CATEGORY_IDS) {
+      const incoming = imported.categories[catId];
+      if (incoming && typeof incoming === 'object') {
+        for (const [k, entry] of Object.entries(incoming)) {
+          if (entry && typeof entry.amount === 'number' && entry.amount > 0) {
+            state.categories[catId][k.toLowerCase()] = {
+              login: k.toLowerCase(),
+              displayName: String(entry.displayName || k),
+              amount: Math.round(entry.amount),
+            };
+          }
+        }
+      }
+    }
+    if (typeof imported.channel === 'string' && imported.channel) {
+      const clean = normalizeChannelName(imported.channel);
+      if (clean) state.channel = clean;
+    }
+    renderControlState();
+    flushSave();
+    announcePolite(els.srAnnouncer, 'Imported tracker data into cookies.');
+  } catch (err) {
+    announcePolite(els.srAnnouncer, `Import failed: ${err.message}`);
+  } finally {
+    event.target.value = '';
+  }
+});
+
+// OBS / Streamlabs Overlay URL Generator
+function updateObsGeneratedUrl() {
+  if (!els.obsUrlOutput) return;
+  const mode = els.obsModeSelect.value;
+  const isRoulette = mode === 'roulette';
+
+  els.obsCategoryWrap.hidden = !isRoulette;
+  els.obsWeightedWrap.hidden = !isRoulette;
+  els.obsTrackerCatsWrap.hidden = isRoulette;
+
+  const targetPage = isRoulette ? './roulette.html' : './index.html';
+  const url = new URL(targetPage, window.location.href);
+  url.searchParams.set('overlay', '1');
+  url.searchParams.set('bg', els.obsBgSelect.value);
+
+  const cleanChannel = normalizeChannelName(els.obsChannelInput.value || state.channel);
+  if (cleanChannel) {
+    url.searchParams.set('channel', cleanChannel);
+  }
+
+  if (isRoulette) {
+    const cat = els.obsCategorySelect.value;
+    url.searchParams.set('category', cat);
+    url.searchParams.set('weighted', els.obsWeightSelect.value);
+    if (cat === 'command') {
+      if (state.commandTrigger) url.searchParams.set('cmd', state.commandTrigger);
+      if (state.commandMinWatchMinutes > 0) {
+        url.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
+      }
+    }
+    if (els.obsSnapshotCheckbox.checked) {
+      const encoded =
+        cat === 'command'
+          ? encodeUrlSnapshotFromParticipants(
+              getCommandParticipants(state, {
+                weighted: els.obsWeightSelect.value === '1',
+                includeIneligible: false,
+              }),
+            )
+          : encodeUrlSnapshotEntries(state.categories[cat]);
+      if (encoded) {
+        url.searchParams.set('data', encoded);
+      }
+    }
+  } else {
+    const checked = [...document.querySelectorAll('.obs-cat-check:checked')].map((el) => el.value);
+    if (checked.length > 0 && checked.length < CATEGORY_IDS.length) {
+      url.searchParams.set('categories', checked.join(','));
+    }
+    if (els.obsSnapshotCheckbox.checked) {
+      const compact = {};
+      for (const cat of CATEGORY_IDS) {
+        compact[cat] = Object.values(state.categories[cat] || {}).map((e) => [e.displayName, e.amount]);
+      }
+      url.searchParams.set('data', encodeCompactPayload(JSON.stringify(compact)));
+    }
+  }
+
+  els.obsUrlOutput.value = url.toString();
+  els.obsPreviewLink.href = url.toString();
+}
+
+for (const ctrl of [
+  els.obsModeSelect,
+  els.obsCategorySelect,
+  els.obsBgSelect,
+  els.obsChannelInput,
+  els.obsWeightSelect,
+  els.obsSnapshotCheckbox,
+  ...document.querySelectorAll('.obs-cat-check'),
+]) {
+  ctrl?.addEventListener('input', updateObsGeneratedUrl);
+  ctrl?.addEventListener('change', updateObsGeneratedUrl);
+}
+
+// Import optional snapshot data if passed to index.html?overlay=1&data=...
+if (urlOptions.dataSnapshot) {
+  try {
+    import('./compression.js').then(({ decodeCompactPayload }) => {
+      const parsed = JSON.parse(decodeCompactPayload(urlOptions.dataSnapshot));
+      for (const cat of CATEGORY_IDS) {
+        if (Array.isArray(parsed?.[cat])) {
+          for (const [displayName, amount] of parsed[cat]) {
+            if (typeof displayName === 'string' && Number.isFinite(amount) && amount > 0) {
+              state.categories[cat][displayName.toLowerCase()] = {
+                login: displayName.toLowerCase(),
+                displayName,
+                amount: Math.round(amount),
+              };
+            }
+          }
+        }
+      }
+      renderAllCategories();
+    });
+  } catch {
+    // Ignore malformed snapshot query param
+  }
+}
+
+// Cross-tab sync (e.g. if roulette page removes a winner)
+store.channel?.addEventListener('message', (event) => {
+  const msg = event.data;
+  if (msg?.type === 'state-update' && msg.state) {
+    state = msg.state;
+    applyTheme(state.theme);
+    renderControlState();
+  } else if (msg?.type === 'ping-tracker') {
+    store.channel.postMessage({ type: 'tracker-alive', channel: state.channel });
+  }
+});
+
+// Flush cookies before page unload/hide so no events are lost
+window.addEventListener('pagehide', () => {
+  viewerTracker.tick();
+  flushSave();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    viewerTracker.tick();
+    flushSave();
+  }
+});
+
+// Initial render & storage notice
+if (store.storageMode !== 'cookies' && !urlOptions.overlay) {
+  els.storageWarning.hidden = false;
+}
+
+renderControlState();
+
+if (!urlOptions.overlay) {
+  completeTwitchAuthRedirect()
+    .then((auth) => {
+      if (auth) {
+        chatAnnouncer.setAuth(auth);
+        renderChatAnnouncementsUI();
+        if (els.chatAuthStatus) {
+          els.chatAuthStatus.textContent = `Signed in as @${auth.login}.`;
+        }
+      }
+    })
+    .catch((err) => {
+      if (els.chatAuthStatus) {
+        els.chatAuthStatus.textContent = `Twitch sign-in error: ${err.message}`;
+      }
+    });
+}
+
+if (state.channel) {
+  irc.connect(state.channel);
+}

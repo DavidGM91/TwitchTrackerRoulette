@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://irc-ws.chat.twitch.tv https://id.twitch.tv https://api.twitch.tv; img-src 'self' data:; object-src 'none'; base-uri 'self'">
+  <title>Roulette Wheel — Twitch Tracker Roulette</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body class="page-roulette">
+  <a href="#roulette-main" class="skip-link visually-hidden">Skip to roulette wheel</a>
+
+  <header class="roulette-topbar" id="roulette-topbar">
+    <div class="topbar-left">
+      <a href="./index.html" class="btn btn-secondary">← Back to Tracker</a>
+      <span id="roulette-channel-badge" class="status-pill status-pill-muted" hidden></span>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="inline-field">
+        <label for="category-select" class="field-label-inline">Category</label>
+        <select id="category-select">
+          <option value="subs">Subs &amp; Gift Subs</option>
+          <option value="bits">Bits Donated</option>
+          <option value="chat">Chat Characters</option>
+          <option value="viewtime">Viewer Time</option>
+          <option value="command">Chat Command (!join)</option>
+        </select>
+      </div>
+
+      <fieldset class="weight-toggle" aria-label="Roulette chance mode">
+        <label class="weight-option">
+          <input type="radio" name="roulette-weight" value="weighted" checked>
+          <span>Weighted</span>
+        </label>
+        <label class="weight-option">
+          <input type="radio" name="roulette-weight" value="equal">
+          <span>Equal</span>
+        </label>
+      </fieldset>
+
+      <label class="checkbox-row compact-check" for="remove-winner-checkbox">
+        <input type="checkbox" id="remove-winner-checkbox">
+        <span>Remove winner after roll</span>
+      </label>
+
+      <button type="button" id="sound-toggle-btn" class="btn btn-ghost" aria-pressed="true">
+        Sound: On
+      </button>
+
+      <span class="copy">
+        <button
+          type="button"
+          class="copy-button btn btn-secondary"
+          command="--copy"
+          commandfor="overlay-url-hidden"
+        >
+          <span>Copy OBS URL<span class="visually-hidden"> for Roulette overlay</span></span>
+        </button>
+        <span class="tip" role="status"></span>
+      </span>
+      <pre id="overlay-url-hidden" class="visually-hidden copy-source"></pre>
+    </div>
+  </header>
+
+  <main id="roulette-main" tabindex="-1" class="roulette-main">
+    <section class="wheel-stage" aria-labelledby="wheel-title">
+      <div class="wheel-header">
+        <h1 id="wheel-title" class="wheel-title">Subs &amp; Gift Subs Roulette</h1>
+        <p id="wheel-subtitle" class="wheel-subtitle">0 entries · Weighted by amount · Click ROLL in the center</p>
+      </div>
+
+      <div class="wheel-container" id="wheel-container">
+        <div class="wheel-pointer" id="wheel-pointer" aria-hidden="true">
+          <svg viewBox="0 0 36 42" width="36" height="42">
+            <path d="M18 40L4 10C2.5 6.8 4.8 3 8.4 3h19.2c3.6 0 5.9 3.8 4.4 7L18 40z" fill="currentColor" stroke="#0f172a" stroke-width="2.5"></path>
+          </svg>
+        </div>
+
+        <canvas
+          id="roulette-canvas"
+          class="roulette-canvas"
+          aria-label="Roulette wheel showing participants"
+        ></canvas>
+
+        <button
+          type="button"
+          id="center-roll-btn"
+          class="center-roll-btn"
+          aria-describedby="wheel-subtitle"
+        >
+          <span class="roll-btn-label">ROLL</span>
+        </button>
+      </div>
+
+      <div id="winner-banner" class="winner-banner" hidden aria-live="polite">
+        <p class="winner-kicker">Winner Selected</p>
+        <h2 id="winner-name" class="winner-name"></h2>
+        <p id="winner-meta" class="winner-meta"></p>
+        <div class="winner-actions" id="winner-actions">
+          <button type="button" id="remove-winner-btn" class="btn btn-secondary">
+            Remove Winner from List
+          </button>
+          <button type="button" id="spin-again-btn" class="btn btn-primary">
+            Roll Again
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="odds-panel" id="odds-panel" aria-labelledby="odds-heading">
+      <details class="odds-disclosure" open>
+        <summary id="odds-heading">Participants &amp; Odds</summary>
+        <p class="odds-note" id="odds-note">Weights update live from tracker cookies.</p>
+        <ol id="odds-list" class="leaderboard-list"></ol>
+      </details>
+    </aside>
+  </main>
+
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module" src="./src/roulette-page.js"></script>
+</body>
+</html>
