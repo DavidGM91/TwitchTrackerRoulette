@@ -18,7 +18,7 @@ A static, zero-build-step web app (ready for **GitHub Pages**) that connects to 
 - **Weighted vs. Equal Chances** — Switch between odds proportional to the category amount or equal probability for everyone, per category and directly on the roulette page.
 - **Copy List & Manual Entry** — One-click clipboard copy on each category (with format choice: `Username: Amount` or usernames only), plus an expandable **+ Add entry manually** form on each category to add or top up missing viewers.
 - **Reset with Confirmation Warning** — Per-category reset and global Reset All buttons protected by a confirmation modal dialog before clearing cookie data.
-- **Cookie Persistence (`document.cookie`)** — All channel settings, weights, and tracked leaderboards are stored in compressed, chunked cookies scoped to the app directory and capped safely below CDN/GitHub Pages HTTP header limits.
+- **Hybrid Gzip + Cookie + `localStorage` Persistence** — Channel settings and leaderboards are compressed with native `gzip` (`CompressionStream` with LZW fallback), saved across chunked cookies (`document.cookie`, capped safely below HTTP header limits) for cross-tab compatibility and stored in full (without trimming) in compressed `localStorage`.
 - **OBS Studio & Streamlabs Overlay Support** — Built-in **OBS / Streamlabs** setup modal generates transparent (or chroma key / dark glass) Browser Source URLs for either the Roulette Wheel or the Live Leaderboard Tracker.
 
 ## Deploying to GitHub Pages

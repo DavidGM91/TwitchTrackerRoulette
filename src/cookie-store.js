@@ -1,4 +1,9 @@
-import { decodeCompactPayload, encodeCompactPayload } from './compression.js';
+import {
+  decodeCompactPayload,
+  decodeCompactPayloadAsync,
+  encodeCompactPayload,
+  encodeCompactPayloadAsync,
+} from './compression.js';
 
 export const CATEGORY_IDS = ['subs', 'bits', 'chat', 'viewtime', 'command'];
 
@@ -128,6 +133,7 @@ export const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 export const SYNC_CHANNEL_NAME = 'twitch-tracker-roulette-v1';
 
 const FALLBACK_STORAGE_KEY = 'twitch_tracker_roulette_fallback_v1';
+export const LOCAL_STATE_STORAGE_KEY = 'twitch_tracker_roulette_state_v1';
 
 export function normalizeCommandTrigger(raw) {
   if (typeof raw !== 'string') return '!join';
@@ -261,84 +267,126 @@ function unpackCategoryEntries(rows) {
   return map;
 }
 
-export function serializeStateToCookieValues(state) {
-  const cloned = {
-    subs: packCategoryEntries(state.categories?.subs),
-    bits: packCategoryEntries(state.categories?.bits),
-    chat: packCategoryEntries(state.categories?.chat),
-    viewtime: packCategoryEntries(state.categories?.viewtime),
-    command: packCategoryEntries(state.categories?.command),
+function packAllCategoryEntries(categories) {
+  return {
+    subs: packCategoryEntries(categories?.subs),
+    bits: packCategoryEntries(categories?.bits),
+    chat: packCategoryEntries(categories?.chat),
+    viewtime: packCategoryEntries(categories?.viewtime),
+    command: packCategoryEntries(categories?.command),
   };
+}
 
+function unpackAllCategoryEntries(parsedData) {
+  return {
+    subs: unpackCategoryEntries(parsedData?.subs),
+    bits: unpackCategoryEntries(parsedData?.bits),
+    chat: unpackCategoryEntries(parsedData?.chat),
+    viewtime: unpackCategoryEntries(parsedData?.viewtime),
+    command: unpackCategoryEntries(parsedData?.command),
+  };
+}
+
+function packChatMessagesForConfig(chatMessages) {
+  const out = {};
+  const msgs = chatMessages || {};
+  for (const id of CHAT_MESSAGE_IDS) {
+    const entry = msgs[id];
+    if (!entry) continue;
+    const isEnabled = entry.enabled === true;
+    const hasCustomTemplate =
+      typeof entry.template === 'string' &&
+      entry.template.trim() &&
+      entry.template !== CHAT_MESSAGE_DEFS[id].defaultTemplate;
+    if (isEnabled || hasCustomTemplate) {
+      out[id] = {};
+      if (isEnabled) out[id].e = 1;
+      if (hasCustomTemplate) out[id].t = entry.template.slice(0, 300);
+    }
+  }
+  return out;
+}
+
+function buildCookieConfigValue(state, chunkCount) {
+  const packedMsgs = packChatMessagesForConfig(state.chatMessages);
+  return encodeURIComponent(
+    JSON.stringify({
+      v: 1,
+      ch: state.channel || '',
+      th: state.theme || 'auto',
+      snd: state.sound !== false ? 1 : 0,
+      ia: state.includeAnonymous ? 1 : 0,
+      iauth: state.includeAuthInObsUrl ? 1 : 0,
+      ig: Array.isArray(state.ignoredUsers) ? state.ignoredUsers.slice(0, 30) : [],
+      cmdOn: state.commandEnabled !== false ? 1 : 0,
+      cmd: normalizeCommandTrigger(state.commandTrigger ?? '!join'),
+      cmdMin: Math.max(0, Math.round(Number(state.commandMinWatchMinutes) || 0)),
+      cmdHide: state.commandHideIneligible !== false ? 1 : 0,
+      ...(Object.keys(packedMsgs).length > 0 ? { cm: packedMsgs } : {}),
+      w: {
+        subs: state.weighted?.subs !== false ? 1 : 0,
+        bits: state.weighted?.bits !== false ? 1 : 0,
+        chat: state.weighted?.chat !== false ? 1 : 0,
+        viewtime: state.weighted?.viewtime !== false ? 1 : 0,
+        command: state.weighted?.command === true ? 1 : 0,
+      },
+      n: chunkCount,
+      u: state.updatedAt || Date.now(),
+    }),
+  );
+}
+
+function applyParsedConfigToState(cfg) {
+  const base = createDefaultState();
+  base.channel = typeof cfg.ch === 'string' ? normalizeChannelName(cfg.ch) : '';
+  base.theme = cfg.th === 'dark' || cfg.th === 'light' ? cfg.th : 'auto';
+  base.sound = cfg.snd !== 0;
+  base.includeAnonymous = cfg.ia === 1;
+  base.includeAuthInObsUrl = cfg.iauth === 1;
+  base.ignoredUsers = Array.isArray(cfg.ig)
+    ? cfg.ig.filter((u) => typeof u === 'string' && u.trim()).map((u) => u.trim().toLowerCase())
+    : [];
+  base.commandEnabled = cfg.cmdOn !== 0;
+  base.commandTrigger =
+    typeof cfg.cmd === 'string' ? normalizeCommandTrigger(cfg.cmd) || '!join' : '!join';
+  base.commandMinWatchMinutes = Math.max(0, Math.round(Number(cfg.cmdMin) || 0));
+  base.commandHideIneligible = cfg.cmdHide !== 0;
+  base.chatMessages = normalizeChatMessagesConfig(cfg.cm);
+  base.weighted = {
+    subs: cfg.w?.subs !== 0,
+    bits: cfg.w?.bits !== 0,
+    chat: cfg.w?.chat !== 0,
+    viewtime: cfg.w?.viewtime !== 0,
+    command: cfg.w?.command === 1,
+  };
+  base.updatedAt = typeof cfg.u === 'number' ? cfg.u : 0;
+  return base;
+}
+
+function measureCookieCandidate(state, compactData) {
+  const chunks = [];
+  for (let i = 0; i < compactData.length; i += MAX_CHUNK_PAYLOAD_CHARS) {
+    chunks.push(compactData.slice(i, i + MAX_CHUNK_PAYLOAD_CHARS));
+  }
+  const cfgValue = buildCookieConfigValue(state, chunks.length);
+  let totalBytes = `${CONFIG_COOKIE_NAME}=${cfgValue}`.length;
+  for (let i = 0; i < chunks.length; i += 1) {
+    totalBytes += 2 + `${DATA_COOKIE_PREFIX}${i}=${chunks[i]}`.length;
+  }
+  return { cfgValue, chunks, totalBytes };
+}
+
+export function serializeStateToCookieValues(state) {
+  const cloned = packAllCategoryEntries(state.categories);
   let trimmedCount = 0;
 
-  const packChatMessages = () => {
-    const out = {};
-    const msgs = state.chatMessages || {};
-    for (const id of CHAT_MESSAGE_IDS) {
-      const entry = msgs[id];
-      if (!entry) continue;
-      const isEnabled = entry.enabled === true;
-      const hasCustomTemplate =
-        typeof entry.template === 'string' &&
-        entry.template.trim() &&
-        entry.template !== CHAT_MESSAGE_DEFS[id].defaultTemplate;
-      if (isEnabled || hasCustomTemplate) {
-        out[id] = {};
-        if (isEnabled) out[id].e = 1;
-        if (hasCustomTemplate) out[id].t = entry.template.slice(0, 300);
-      }
-    }
-    return out;
-  };
-
-  const buildConfig = (chunkCount) => {
-    const packedMsgs = packChatMessages();
-    return encodeURIComponent(
-      JSON.stringify({
-        v: 1,
-        ch: state.channel || '',
-        th: state.theme || 'auto',
-        snd: state.sound !== false ? 1 : 0,
-        ia: state.includeAnonymous ? 1 : 0,
-        iauth: state.includeAuthInObsUrl ? 1 : 0,
-        ig: Array.isArray(state.ignoredUsers) ? state.ignoredUsers.slice(0, 30) : [],
-        cmdOn: state.commandEnabled !== false ? 1 : 0,
-        cmd: normalizeCommandTrigger(state.commandTrigger ?? '!join'),
-        cmdMin: Math.max(0, Math.round(Number(state.commandMinWatchMinutes) || 0)),
-        cmdHide: state.commandHideIneligible !== false ? 1 : 0,
-        ...(Object.keys(packedMsgs).length > 0 ? { cm: packedMsgs } : {}),
-        w: {
-          subs: state.weighted?.subs !== false ? 1 : 0,
-          bits: state.weighted?.bits !== false ? 1 : 0,
-          chat: state.weighted?.chat !== false ? 1 : 0,
-          viewtime: state.weighted?.viewtime !== false ? 1 : 0,
-          command: state.weighted?.command === true ? 1 : 0,
-        },
-        n: chunkCount,
-        u: state.updatedAt || Date.now(),
-      }),
-    );
-  };
-
-  const encodeCandidate = (candidate) => {
-    const compactData = encodeCompactPayload(JSON.stringify(candidate));
-    const chunks = [];
-    for (let i = 0; i < compactData.length; i += MAX_CHUNK_PAYLOAD_CHARS) {
-      chunks.push(compactData.slice(i, i + MAX_CHUNK_PAYLOAD_CHARS));
-    }
-    const cfgValue = buildConfig(chunks.length);
-    let totalBytes = `${CONFIG_COOKIE_NAME}=${cfgValue}`.length;
-    for (let i = 0; i < chunks.length; i += 1) {
-      totalBytes += 2 + `${DATA_COOKIE_PREFIX}${i}=${chunks[i]}`.length;
-    }
-    return { cfgValue, chunks, totalBytes };
-  };
+  const encodeCandidate = (candidate) =>
+    measureCookieCandidate(state, encodeCompactPayload(JSON.stringify(candidate)));
 
   let packed = encodeCandidate(cloned);
 
-  // Keep total cookie header well below ~8KB CDN/Fastly limit using binary search trimming
-  // on lowest-score entries (viewtime -> chat -> bits -> subs).
+  // Keep total cookie header well below ~8KB server/proxy limit using binary search trimming
+  // on lowest-score entries (viewtime -> chat -> command -> bits -> subs).
   if (packed.totalBytes > SAFE_COOKIE_BUDGET_BYTES) {
     const trimOrder = ['viewtime', 'chat', 'command', 'bits', 'subs'];
     for (const catId of trimOrder) {
@@ -383,83 +431,148 @@ export function serializeStateToCookieValues(state) {
   };
 }
 
-export function deserializeStateFromCookieMap(cookieMap) {
-  const base = createDefaultState();
-  const rawCfg = cookieMap.get(CONFIG_COOKIE_NAME);
-  if (!rawCfg) return base;
+/**
+ * Async variant using gzip (`CompressionStream`) so cookies store significantly more entries
+ * inside the same header budget before overflow trimming occurs.
+ */
+export async function serializeStateToCookieValuesAsync(state) {
+  const cloned = packAllCategoryEntries(state.categories);
+  let trimmedCount = 0;
 
-  try {
-    const cfg = JSON.parse(decodeURIComponent(rawCfg));
-    base.channel = typeof cfg.ch === 'string' ? normalizeChannelName(cfg.ch) : '';
-    base.theme = cfg.th === 'dark' || cfg.th === 'light' ? cfg.th : 'auto';
-    base.sound = cfg.snd !== 0;
-    base.includeAnonymous = cfg.ia === 1;
-    base.includeAuthInObsUrl = cfg.iauth === 1;
-    base.ignoredUsers = Array.isArray(cfg.ig)
-      ? cfg.ig.filter((u) => typeof u === 'string' && u.trim()).map((u) => u.trim().toLowerCase())
-      : [];
-    base.commandEnabled = cfg.cmdOn !== 0;
-    base.commandTrigger =
-      typeof cfg.cmd === 'string' ? normalizeCommandTrigger(cfg.cmd) || '!join' : '!join';
-    base.commandMinWatchMinutes = Math.max(0, Math.round(Number(cfg.cmdMin) || 0));
-    base.commandHideIneligible = cfg.cmdHide !== 0;
-    base.chatMessages = normalizeChatMessagesConfig(cfg.cm);
-    base.weighted = {
-      subs: cfg.w?.subs !== 0,
-      bits: cfg.w?.bits !== 0,
-      chat: cfg.w?.chat !== 0,
-      viewtime: cfg.w?.viewtime !== 0,
-      command: cfg.w?.command === 1,
-    };
-    base.updatedAt = typeof cfg.u === 'number' ? cfg.u : 0;
+  const encodeCandidate = async (candidate) =>
+    measureCookieCandidate(state, await encodeCompactPayloadAsync(JSON.stringify(candidate)));
 
-    const chunkCount = Number.isInteger(cfg.n) && cfg.n >= 0 ? cfg.n : 0;
-    if (chunkCount > 0) {
-      let joined = '';
-      for (let i = 0; i < chunkCount; i += 1) {
-        const chunk = cookieMap.get(`${DATA_COOKIE_PREFIX}${i}`);
-        if (typeof chunk !== 'string') {
-          throw new Error(`Missing cookie chunk ${DATA_COOKIE_PREFIX}${i}`);
-        }
-        joined += chunk;
+  let packed = await encodeCandidate(cloned);
+
+  if (packed.totalBytes > SAFE_COOKIE_BUDGET_BYTES) {
+    const trimOrder = ['viewtime', 'chat', 'command', 'bits', 'subs'];
+    for (const catId of trimOrder) {
+      if (packed.totalBytes <= SAFE_COOKIE_BUDGET_BYTES) break;
+      const originalRows = cloned[catId];
+      if (originalRows.length === 0) continue;
+
+      const emptyTest = await encodeCandidate({ ...cloned, [catId]: [] });
+      if (emptyTest.totalBytes > SAFE_COOKIE_BUDGET_BYTES) {
+        trimmedCount += originalRows.length;
+        cloned[catId] = [];
+        packed = emptyTest;
+        continue;
       }
-      const parsedData = JSON.parse(decodeCompactPayload(joined));
-      base.categories = {
-        subs: unpackCategoryEntries(parsedData.subs),
-        bits: unpackCategoryEntries(parsedData.bits),
-        chat: unpackCategoryEntries(parsedData.chat),
-        viewtime: unpackCategoryEntries(parsedData.viewtime),
-        command: unpackCategoryEntries(parsedData.command),
-      };
+
+      let low = 0;
+      let high = originalRows.length;
+      let bestKeep = 0;
+      let bestPacked = emptyTest;
+
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const attempt = await encodeCandidate({ ...cloned, [catId]: originalRows.slice(0, mid) });
+        if (attempt.totalBytes <= SAFE_COOKIE_BUDGET_BYTES) {
+          bestKeep = mid;
+          bestPacked = attempt;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+
+      trimmedCount += originalRows.length - bestKeep;
+      cloned[catId] = originalRows.slice(0, bestKeep);
+      packed = bestPacked;
     }
+  }
+
+  return {
+    ...packed,
+    trimmedCount,
+  };
+}
+
+function readCookieConfigAndJoinedData(cookieMap) {
+  const rawCfg = cookieMap.get(CONFIG_COOKIE_NAME);
+  if (!rawCfg) return null;
+
+  const cfg = JSON.parse(decodeURIComponent(rawCfg));
+  const base = applyParsedConfigToState(cfg);
+  const chunkCount = Number.isInteger(cfg.n) && cfg.n >= 0 ? cfg.n : 0;
+  let joined = '';
+  if (chunkCount > 0) {
+    for (let i = 0; i < chunkCount; i += 1) {
+      const chunk = cookieMap.get(`${DATA_COOKIE_PREFIX}${i}`);
+      if (typeof chunk !== 'string') {
+        throw new Error(`Missing cookie chunk ${DATA_COOKIE_PREFIX}${i}`);
+      }
+      joined += chunk;
+    }
+  }
+  return { base, joined };
+}
+
+export function deserializeStateFromCookieMap(cookieMap) {
+  try {
+    const parsed = readCookieConfigAndJoinedData(cookieMap);
+    if (!parsed) return createDefaultState();
+    if (parsed.joined) {
+      const parsedData = JSON.parse(decodeCompactPayload(parsed.joined));
+      parsed.base.categories = unpackAllCategoryEntries(parsedData);
+    }
+    return parsed.base;
   } catch (err) {
     console.warn('Could not decode tracker cookies; resetting cleanly:', err);
     return createDefaultState();
   }
+}
 
-  return base;
+export async function deserializeStateFromCookieMapAsync(cookieMap) {
+  try {
+    const parsed = readCookieConfigAndJoinedData(cookieMap);
+    if (!parsed) return createDefaultState();
+    if (parsed.joined) {
+      const parsedData = JSON.parse(await decodeCompactPayloadAsync(parsed.joined));
+      parsed.base.categories = unpackAllCategoryEntries(parsedData);
+    }
+    return parsed.base;
+  } catch (err) {
+    console.warn('Could not decode gzip tracker cookies; resetting cleanly:', err);
+    return createDefaultState();
+  }
 }
 
 /**
- * Runtime cookie-backed store with BroadcastChannel cross-tab sync
- * and automatic detection of cookie-blocked environments (e.g. file://).
+ * Runtime hybrid store writing compressed cookies (chunked, capped for CDN headers)
+ * alongside full untrimmed gzip state in localStorage so long sessions never lose entries on reload.
  */
 export class TrackerCookieStore {
   constructor(options = {}) {
     this.doc = options.document ?? (typeof document !== 'undefined' ? document : null);
     this.loc = options.location ?? (typeof location !== 'undefined' ? location : null);
+    this.localStore =
+      options.storage !== undefined
+        ? options.storage
+        : typeof window !== 'undefined' && typeof localStorage !== 'undefined'
+          ? localStorage
+          : null;
     this.cookiePath = getDirectoryCookiePath(this.loc?.pathname ?? '/');
     this.isSecure = this.loc?.protocol === 'https:';
+    this.hasLocalStorage = this.#probeLocalStorage();
     this.storageMode = this.#probeStorageMode();
     this.lastRawSnapshot = '';
+    this.lastLocalSnapshot = '';
     this.lastTotalBytes = 0;
+    this.lastLocalBytes = 0;
     this.lastTrimmedCount = 0;
+    this.lastSavedInLocalStorage = false;
+    this.#saveQueue = null;
+    this.#queuedSaveArgs = null;
     const enableBroadcast =
       options.broadcast ?? (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined');
     this.channel = enableBroadcast ? new BroadcastChannel(SYNC_CHANNEL_NAME) : null;
     // Allow Node test runners to exit cleanly even if a caller mocks window without calling destroy()
     this.channel?.unref?.();
   }
+
+  #saveQueue;
+  #queuedSaveArgs;
 
   destroy() {
     if (this.channel) {
@@ -473,95 +586,208 @@ export class TrackerCookieStore {
     return `; Path=${this.cookiePath}; Max-Age=${maxAge}; SameSite=Lax${secureAttr}`;
   }
 
-  #probeStorageMode() {
-    if (!this.doc) return 'memory';
-    const probeName = 'ttr_probe';
+  #probeLocalStorage() {
+    if (!this.localStore) return false;
     try {
-      this.doc.cookie = `${probeName}=1${this.#cookieFlags(60)}`;
-      const ok = parseCookieString(this.doc.cookie).get(probeName) === '1';
-      this.doc.cookie = `${probeName}=${this.#cookieFlags(0)}`;
-      if (ok) return 'cookies';
+      const key = `${FALLBACK_STORAGE_KEY}_probe`;
+      this.localStore.setItem(key, '1');
+      this.localStore.removeItem(key);
+      return true;
     } catch {
-      // Blocked cookie access (e.g. sandboxed or file://)
+      return false;
     }
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const key = `${FALLBACK_STORAGE_KEY}_probe`;
-        localStorage.setItem(key, '1');
-        localStorage.removeItem(key);
-        return 'fallback-localstorage';
+  }
+
+  #probeStorageMode() {
+    if (this.doc) {
+      const probeName = 'ttr_probe';
+      try {
+        this.doc.cookie = `${probeName}=1${this.#cookieFlags(60)}`;
+        const ok = parseCookieString(this.doc.cookie).get(probeName) === '1';
+        this.doc.cookie = `${probeName}=${this.#cookieFlags(0)}`;
+        if (ok) return 'cookies';
+      } catch {
+        // Blocked cookie access (e.g. sandboxed or file://)
       }
-    } catch {
-      // Ignored
+    }
+    if (this.hasLocalStorage) {
+      return 'fallback-localstorage';
     }
     return 'memory';
   }
 
+  #readLocalRecordSync() {
+    if (!this.hasLocalStorage || !this.localStore) return { state: null, raw: '' };
+    try {
+      const raw = this.localStore.getItem(LOCAL_STATE_STORAGE_KEY);
+      if (raw) {
+        const wrapper = JSON.parse(raw);
+        if (wrapper && typeof wrapper.d === 'string' && !wrapper.d.startsWith('g:')) {
+          const decoded = JSON.parse(decodeCompactPayload(wrapper.d));
+          return { state: this.#hydrateLocalPayload(decoded), raw };
+        }
+        return { state: null, raw };
+      }
+      const legacyRaw = this.localStore.getItem(FALLBACK_STORAGE_KEY);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw);
+        const def = createDefaultState();
+        return {
+          state: {
+            ...def,
+            ...parsed,
+            weighted: { ...def.weighted, ...parsed.weighted },
+            categories: { ...def.categories, ...parsed.categories },
+          },
+          raw: legacyRaw,
+        };
+      }
+    } catch {
+      // Ignore corrupt localStorage entry
+    }
+    return { state: null, raw: '' };
+  }
+
+  async #readLocalRecordAsync() {
+    if (!this.hasLocalStorage || !this.localStore) return { state: null, raw: '' };
+    try {
+      const raw = this.localStore.getItem(LOCAL_STATE_STORAGE_KEY);
+      if (raw) {
+        const wrapper = JSON.parse(raw);
+        if (wrapper && typeof wrapper.d === 'string') {
+          const decoded = JSON.parse(await decodeCompactPayloadAsync(wrapper.d));
+          return { state: this.#hydrateLocalPayload(decoded), raw };
+        }
+      }
+      return this.#readLocalRecordSync();
+    } catch {
+      return { state: null, raw: '' };
+    }
+  }
+
+  #hydrateLocalPayload(decoded) {
+    if (!decoded || typeof decoded !== 'object') return null;
+    const base = applyParsedConfigToState(decoded.cfg || {});
+    base.categories = unpackAllCategoryEntries(decoded.cats || {});
+    return base;
+  }
+
+  #buildLocalWrapperPayload(state, encodedCompact) {
+    return JSON.stringify({
+      v: 1,
+      u: state.updatedAt || Date.now(),
+      d: encodedCompact,
+    });
+  }
+
+  #buildLocalDecodedObject(state) {
+    const cfgJson = JSON.parse(decodeURIComponent(buildCookieConfigValue(state, 0)));
+    return JSON.stringify({
+      cfg: cfgJson,
+      cats: packAllCategoryEntries(state.categories),
+    });
+  }
+
+  #writeCookies(cfgValue, chunks) {
+    const flags = this.#cookieFlags(COOKIE_MAX_AGE_SECONDS);
+    const expireFlags = this.#cookieFlags(0);
+
+    this.doc.cookie = `${CONFIG_COOKIE_NAME}=${cfgValue}${flags}`;
+    for (let i = 0; i < chunks.length; i += 1) {
+      this.doc.cookie = `${DATA_COOKIE_PREFIX}${i}=${chunks[i]}${flags}`;
+    }
+
+    const existing = parseCookieString(this.doc.cookie);
+    for (const name of existing.keys()) {
+      if (name.startsWith(DATA_COOKIE_PREFIX)) {
+        const idx = Number.parseInt(name.slice(DATA_COOKIE_PREFIX.length), 10);
+        if (Number.isInteger(idx) && idx >= chunks.length) {
+          this.doc.cookie = `${name}=${expireFlags}`;
+        }
+      }
+    }
+  }
+
+  #pickBestState(cookieState, hasCookies, localState) {
+    if (this.storageMode === 'fallback-localstorage') {
+      return localState ?? createDefaultState();
+    }
+    if (hasCookies && localState) {
+      return (localState.updatedAt || 0) >= (cookieState.updatedAt || 0)
+        ? localState
+        : cookieState;
+    }
+    if (hasCookies) return cookieState;
+    if (localState) return localState;
+    return createDefaultState();
+  }
+
   load() {
+    let cookieState = null;
+    let hasCookies = false;
     if (this.storageMode === 'cookies' && this.doc) {
       const rawCookie = this.doc.cookie;
       this.lastRawSnapshot = rawCookie;
       const map = parseCookieString(rawCookie);
       this.lastTotalBytes = this.#measureAppCookieBytes(map);
-      return deserializeStateFromCookieMap(map);
-    }
-
-    if (this.storageMode === 'fallback-localstorage') {
-      try {
-        const raw = localStorage.getItem(FALLBACK_STORAGE_KEY);
-        if (raw) {
-          this.lastRawSnapshot = raw;
-          this.lastTotalBytes = raw.length;
-          const parsed = JSON.parse(raw);
-          const def = createDefaultState();
-          return {
-            ...def,
-            ...parsed,
-            weighted: { ...def.weighted, ...parsed.weighted },
-            categories: { ...def.categories, ...parsed.categories },
-          };
-        }
-      } catch {
-        // Ignore corrupt fallback
+      hasCookies = map.has(CONFIG_COOKIE_NAME);
+      if (hasCookies) {
+        cookieState = deserializeStateFromCookieMap(map);
       }
     }
 
-    return createDefaultState();
+    const { state: localState, raw: localRaw } = this.#readLocalRecordSync();
+    this.lastLocalSnapshot = localRaw;
+    this.lastLocalBytes = localRaw.length;
+    this.lastSavedInLocalStorage = Boolean(localRaw);
+
+    return this.#pickBestState(cookieState, hasCookies, localState);
   }
 
-  save(state, { broadcast = true } = {}) {
-    state.updatedAt = Date.now();
-
+  async loadAsync() {
+    let cookieState = null;
+    let hasCookies = false;
     if (this.storageMode === 'cookies' && this.doc) {
-      const { cfgValue, chunks, totalBytes, trimmedCount } = serializeStateToCookieValues(state);
-      const flags = this.#cookieFlags(COOKIE_MAX_AGE_SECONDS);
-      const expireFlags = this.#cookieFlags(0);
-
-      this.doc.cookie = `${CONFIG_COOKIE_NAME}=${cfgValue}${flags}`;
-      for (let i = 0; i < chunks.length; i += 1) {
-        this.doc.cookie = `${DATA_COOKIE_PREFIX}${i}=${chunks[i]}${flags}`;
+      const rawCookie = this.doc.cookie;
+      this.lastRawSnapshot = rawCookie;
+      const map = parseCookieString(rawCookie);
+      this.lastTotalBytes = this.#measureAppCookieBytes(map);
+      hasCookies = map.has(CONFIG_COOKIE_NAME);
+      if (hasCookies) {
+        cookieState = await deserializeStateFromCookieMapAsync(map);
       }
+    }
 
-      // Clean up any stale data chunks from previous larger saves
-      const existing = parseCookieString(this.doc.cookie);
-      for (const name of existing.keys()) {
-        if (name.startsWith(DATA_COOKIE_PREFIX)) {
-          const idx = Number.parseInt(name.slice(DATA_COOKIE_PREFIX.length), 10);
-          if (Number.isInteger(idx) && idx >= chunks.length) {
-            this.doc.cookie = `${name}=${expireFlags}`;
-          }
-        }
-      }
+    const { state: localState, raw: localRaw } = await this.#readLocalRecordAsync();
+    this.lastLocalSnapshot = localRaw;
+    this.lastLocalBytes = localRaw.length;
+    this.lastSavedInLocalStorage = Boolean(localRaw);
 
+    return this.#pickBestState(cookieState, hasCookies, localState);
+  }
+
+  #commitSaveResult(state, { cfgValue, chunks, totalBytes, trimmedCount }, serializedLocal, broadcast) {
+    if (this.storageMode === 'cookies' && this.doc) {
+      this.#writeCookies(cfgValue, chunks);
       this.lastRawSnapshot = this.doc.cookie;
       this.lastTotalBytes = totalBytes;
       this.lastTrimmedCount = trimmedCount;
-    } else if (this.storageMode === 'fallback-localstorage') {
-      const serialized = JSON.stringify(state);
-      localStorage.setItem(FALLBACK_STORAGE_KEY, serialized);
-      this.lastRawSnapshot = serialized;
-      this.lastTotalBytes = serialized.length;
+    } else {
+      this.lastTotalBytes = 0;
       this.lastTrimmedCount = 0;
+    }
+
+    if (this.hasLocalStorage && this.localStore && serializedLocal) {
+      try {
+        this.localStore.setItem(LOCAL_STATE_STORAGE_KEY, serializedLocal);
+        this.lastLocalSnapshot = serializedLocal;
+        this.lastLocalBytes = serializedLocal.length;
+        this.lastSavedInLocalStorage = true;
+      } catch {
+        this.lastSavedInLocalStorage = false;
+      }
+    } else {
+      this.lastSavedInLocalStorage = false;
     }
 
     if (broadcast && this.channel) {
@@ -577,9 +803,67 @@ export class TrackerCookieStore {
 
     return {
       totalBytes: this.lastTotalBytes,
+      localBytes: this.lastLocalBytes,
       trimmedCount: this.lastTrimmedCount,
+      savedInLocalStorage: this.lastSavedInLocalStorage,
       storageMode: this.storageMode,
     };
+  }
+
+  save(state, { broadcast = true } = {}) {
+    state.updatedAt = Date.now();
+    const cookiePacked =
+      this.storageMode === 'cookies' && this.doc
+        ? serializeStateToCookieValues(state)
+        : { cfgValue: '', chunks: [], totalBytes: 0, trimmedCount: 0 };
+
+    const serializedLocal = this.hasLocalStorage
+      ? this.#buildLocalWrapperPayload(
+          state,
+          encodeCompactPayload(this.#buildLocalDecodedObject(state)),
+        )
+      : '';
+
+    return this.#commitSaveResult(state, cookiePacked, serializedLocal, broadcast);
+  }
+
+  async saveAsync(state, { broadcast = true } = {}) {
+    if (this.#saveQueue) {
+      this.#queuedSaveArgs = { state, broadcast };
+      return this.#saveQueue;
+    }
+
+    const runOne = async (targetState, targetBroadcast) => {
+      targetState.updatedAt = Date.now();
+      const [cookiePacked, localCompact] = await Promise.all([
+        this.storageMode === 'cookies' && this.doc
+          ? serializeStateToCookieValuesAsync(targetState)
+          : Promise.resolve({ cfgValue: '', chunks: [], totalBytes: 0, trimmedCount: 0 }),
+        this.hasLocalStorage
+          ? encodeCompactPayloadAsync(this.#buildLocalDecodedObject(targetState))
+          : Promise.resolve(''),
+      ]);
+      const serializedLocal = localCompact
+        ? this.#buildLocalWrapperPayload(targetState, localCompact)
+        : '';
+      return this.#commitSaveResult(targetState, cookiePacked, serializedLocal, targetBroadcast);
+    };
+
+    this.#saveQueue = (async () => {
+      try {
+        let result = await runOne(state, broadcast);
+        while (this.#queuedSaveArgs) {
+          const next = this.#queuedSaveArgs;
+          this.#queuedSaveArgs = null;
+          result = await runOne(next.state, next.broadcast);
+        }
+        return result;
+      } finally {
+        this.#saveQueue = null;
+      }
+    })();
+
+    return this.#saveQueue;
   }
 
   clearAllCookies() {
@@ -594,19 +878,23 @@ export class TrackerCookieStore {
       this.lastRawSnapshot = this.doc.cookie;
       this.lastTotalBytes = 0;
       this.lastTrimmedCount = 0;
-    } else if (this.storageMode === 'fallback-localstorage') {
-      localStorage.removeItem(FALLBACK_STORAGE_KEY);
-      this.lastRawSnapshot = '';
-      this.lastTotalBytes = 0;
+    }
+    if (this.hasLocalStorage && this.localStore) {
+      this.localStore.removeItem(LOCAL_STATE_STORAGE_KEY);
+      this.localStore.removeItem(FALLBACK_STORAGE_KEY);
+      this.lastLocalSnapshot = '';
+      this.lastLocalBytes = 0;
+      this.lastSavedInLocalStorage = false;
     }
   }
 
   hasExternalChange() {
     if (this.storageMode === 'cookies' && this.doc) {
-      return this.doc.cookie !== this.lastRawSnapshot;
+      if (this.doc.cookie !== this.lastRawSnapshot) return true;
     }
-    if (this.storageMode === 'fallback-localstorage') {
-      return (localStorage.getItem(FALLBACK_STORAGE_KEY) || '') !== this.lastRawSnapshot;
+    if (this.hasLocalStorage && this.localStore) {
+      const currentLocal = this.localStore.getItem(LOCAL_STATE_STORAGE_KEY) || '';
+      if (currentLocal !== this.lastLocalSnapshot) return true;
     }
     return false;
   }
@@ -740,43 +1028,22 @@ export function getSortedParticipants(categoryMap, { weighted = true } = {}) {
   });
 }
 
-export function encodeUrlSnapshotFromParticipants(participants, { maxPayloadChars = 4200 } = {}) {
-  const rows = (participants || [])
+function rowsFromParticipants(participants) {
+  return (participants || [])
     .filter((p) => p && typeof p.displayName === 'string')
     .map((p) => [p.displayName, Math.max(1, Math.round(Number(p.amount) || 1))]);
-  if (rows.length === 0) return '';
-
-  let encoded = encodeCompactPayload(JSON.stringify(rows));
-  if (encoded.length <= maxPayloadChars) {
-    return encoded;
-  }
-
-  let low = 1;
-  let high = rows.length;
-  let best = '';
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
-    const candidate = encodeCompactPayload(JSON.stringify(rows.slice(0, mid)));
-    if (candidate.length <= maxPayloadChars) {
-      best = candidate;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return best;
 }
 
-export function encodeUrlSnapshotEntries(categoryMap, { maxPayloadChars = 4200 } = {}) {
-  const rows = packCategoryEntries(categoryMap).map((row) =>
+function rowsFromCategoryMap(categoryMap) {
+  return packCategoryEntries(categoryMap).map((row) =>
     row.length === 2 ? row : [row[1], row[2]],
   );
-  if (rows.length === 0) return '';
+}
 
-  let encoded = encodeCompactPayload(JSON.stringify(rows));
-  if (encoded.length <= maxPayloadChars) {
-    return encoded;
-  }
+function fitSnapshotRows(rows, maxPayloadChars) {
+  if (rows.length === 0) return '';
+  const encoded = encodeCompactPayload(JSON.stringify(rows));
+  if (encoded.length <= maxPayloadChars) return encoded;
 
   let low = 1;
   let high = rows.length;
@@ -794,9 +1061,28 @@ export function encodeUrlSnapshotEntries(categoryMap, { maxPayloadChars = 4200 }
   return best;
 }
 
-export function decodeUrlSnapshotEntries(encoded) {
-  if (!encoded || typeof encoded !== 'string') return null;
-  const parsed = JSON.parse(decodeCompactPayload(encoded));
+async function fitSnapshotRowsAsync(rows, maxPayloadChars) {
+  if (rows.length === 0) return '';
+  const encoded = await encodeCompactPayloadAsync(JSON.stringify(rows));
+  if (encoded.length <= maxPayloadChars) return encoded;
+
+  let low = 1;
+  let high = rows.length;
+  let best = '';
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = await encodeCompactPayloadAsync(JSON.stringify(rows.slice(0, mid)));
+    if (candidate.length <= maxPayloadChars) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
+function buildSnapshotMapFromRows(parsed) {
   if (!Array.isArray(parsed)) return null;
   const map = {};
   for (const row of parsed) {
@@ -813,12 +1099,34 @@ export function decodeUrlSnapshotEntries(encoded) {
   return map;
 }
 
-/**
- * Encode roulette-relevant chat announcer state (spinStart, spinWinner toggles & templates)
- * for safe transfer in OBS overlay URLs (no auth tokens or secrets).
- */
-export function encodeChatMessagesUrlParam(chatMessages) {
-  if (!chatMessages || typeof chatMessages !== 'object') return '';
+export function encodeUrlSnapshotFromParticipants(participants, { maxPayloadChars = 4200 } = {}) {
+  return fitSnapshotRows(rowsFromParticipants(participants), maxPayloadChars);
+}
+
+export function encodeUrlSnapshotFromParticipantsAsync(participants, { maxPayloadChars = 4200 } = {}) {
+  return fitSnapshotRowsAsync(rowsFromParticipants(participants), maxPayloadChars);
+}
+
+export function encodeUrlSnapshotEntries(categoryMap, { maxPayloadChars = 4200 } = {}) {
+  return fitSnapshotRows(rowsFromCategoryMap(categoryMap), maxPayloadChars);
+}
+
+export function encodeUrlSnapshotEntriesAsync(categoryMap, { maxPayloadChars = 4200 } = {}) {
+  return fitSnapshotRowsAsync(rowsFromCategoryMap(categoryMap), maxPayloadChars);
+}
+
+export function decodeUrlSnapshotEntries(encoded) {
+  if (!encoded || typeof encoded !== 'string') return null;
+  return buildSnapshotMapFromRows(JSON.parse(decodeCompactPayload(encoded)));
+}
+
+export async function decodeUrlSnapshotEntriesAsync(encoded) {
+  if (!encoded || typeof encoded !== 'string') return null;
+  return buildSnapshotMapFromRows(JSON.parse(await decodeCompactPayloadAsync(encoded)));
+}
+
+function packUrlChatMessagesObject(chatMessages) {
+  if (!chatMessages || typeof chatMessages !== 'object') return null;
   const payload = {};
   for (const id of ['spinStart', 'spinWinner']) {
     const entry = chatMessages[id];
@@ -833,13 +1141,10 @@ export function encodeChatMessagesUrlParam(chatMessages) {
       payload[id] = customTpl ? [enabled ? 1 : 0, customTpl] : [enabled ? 1 : 0];
     }
   }
-  if (Object.keys(payload).length === 0) return '';
-  return encodeCompactPayload(JSON.stringify(payload));
+  return Object.keys(payload).length > 0 ? payload : null;
 }
 
-export function decodeChatMessagesUrlParam(encoded) {
-  if (!encoded || typeof encoded !== 'string') return null;
-  const parsed = JSON.parse(decodeCompactPayload(encoded));
+function hydrateUrlChatMessagesObject(parsed) {
   if (!parsed || typeof parsed !== 'object') return null;
   const out = createDefaultChatMessagesConfig();
   for (const id of ['spinStart', 'spinWinner']) {
@@ -851,6 +1156,30 @@ export function decodeChatMessagesUrlParam(encoded) {
     }
   }
   return out;
+}
+
+/**
+ * Encode roulette-relevant chat announcer state (spinStart, spinWinner toggles & templates)
+ * for safe transfer in OBS overlay URLs (no auth tokens or secrets).
+ */
+export function encodeChatMessagesUrlParam(chatMessages) {
+  const payload = packUrlChatMessagesObject(chatMessages);
+  return payload ? encodeCompactPayload(JSON.stringify(payload)) : '';
+}
+
+export async function encodeChatMessagesUrlParamAsync(chatMessages) {
+  const payload = packUrlChatMessagesObject(chatMessages);
+  return payload ? encodeCompactPayloadAsync(JSON.stringify(payload)) : '';
+}
+
+export function decodeChatMessagesUrlParam(encoded) {
+  if (!encoded || typeof encoded !== 'string') return null;
+  return hydrateUrlChatMessagesObject(JSON.parse(decodeCompactPayload(encoded)));
+}
+
+export async function decodeChatMessagesUrlParamAsync(encoded) {
+  if (!encoded || typeof encoded !== 'string') return null;
+  return hydrateUrlChatMessagesObject(JSON.parse(await decodeCompactPayloadAsync(encoded)));
 }
 
 export function applyTrackedAmount(state, { category, login, displayName, amount }) {

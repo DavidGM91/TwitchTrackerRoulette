@@ -87,6 +87,53 @@ export function encodeCompactPayload(input) {
   return lzwB64.length < rawB64.length ? lzwB64 : rawB64;
 }
 
+async function runByteTransformStream(bytes, StreamCtor) {
+  const stream = new StreamCtor('gzip');
+  const readPromise = new Response(stream.readable).arrayBuffer();
+  const writer = stream.writable.getWriter();
+  const writePromise = writer.write(bytes).then(() => writer.close());
+  const [buf] = await Promise.all([readPromise, writePromise]);
+  return new Uint8Array(buf);
+}
+
+/**
+ * Compress a UTF-8 string using native gzip (`CompressionStream`) when available and smaller
+ * than LZW/raw Base64URL, returning `g:<base64url>`, `z:<base64url>`, or `r:<base64url>`.
+ */
+export async function encodeCompactPayloadAsync(input) {
+  const syncEncoded = encodeCompactPayload(input);
+  if (typeof CompressionStream !== 'function' || input.length < 32) {
+    return syncEncoded;
+  }
+  try {
+    const rawBytes = textEncoder.encode(input);
+    const gzBytes = await runByteTransformStream(rawBytes, CompressionStream);
+    const gzB64 = 'g:' + bytesToBase64Url(gzBytes);
+    return gzB64.length < syncEncoded.length ? gzB64 : syncEncoded;
+  } catch {
+    return syncEncoded;
+  }
+}
+
+/**
+ * Decode a compact payload produced by encodeCompactPayload() or encodeCompactPayloadAsync().
+ */
+export async function decodeCompactPayloadAsync(encoded) {
+  if (typeof encoded !== 'string' || encoded.length < 2) {
+    throw new Error('Malformed compact payload');
+  }
+  const prefix = encoded.slice(0, 2);
+  if (prefix !== 'g:') {
+    return decodeCompactPayload(encoded);
+  }
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('Gzip DecompressionStream is unavailable in this environment');
+  }
+  const gzBytes = base64UrlToBytes(encoded.slice(2));
+  const outBytes = await runByteTransformStream(gzBytes, DecompressionStream);
+  return textDecoder.decode(outBytes);
+}
+
 /**
  * Decode a compact payload produced by encodeCompactPayload().
  */

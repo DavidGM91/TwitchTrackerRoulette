@@ -1,4 +1,4 @@
-import { encodeCompactPayload } from './compression.js';
+import { decodeCompactPayloadAsync, encodeCompactPayload, encodeCompactPayloadAsync } from './compression.js';
 import {
   CATEGORY_IDS,
   CATEGORY_META,
@@ -8,8 +8,11 @@ import {
   TrackerCookieStore,
   applyTrackedAmount,
   encodeChatMessagesUrlParam,
+  encodeChatMessagesUrlParamAsync,
   encodeUrlSnapshotEntries,
+  encodeUrlSnapshotEntriesAsync,
   encodeUrlSnapshotFromParticipants,
+  encodeUrlSnapshotFromParticipantsAsync,
   formatCategoryAmount,
   formatCategoryClipboardList,
   formatDuration,
@@ -49,7 +52,7 @@ const THEME_LABELS = {
 
 const urlOptions = parseUrlOptions();
 const store = new TrackerCookieStore();
-let state = store.load();
+let state = await store.loadAsync();
 
 // Apply URL channel override if provided (e.g. standalone OBS tracker overlay)
 if (urlOptions.channel) {
@@ -129,6 +132,8 @@ let pendingResetTarget = null;
 let copyFormat = 'amounts';
 let simCounter = 0;
 let viewTimeTickTimer = null;
+const categoryObsUrlVersions = Object.create(null);
+let obsModalUrlVersion = 0;
 
 function syncAnnouncedCommandUsersFromState() {
   for (const login of [...announcedCommandUsers]) {
@@ -190,13 +195,18 @@ function stopViewTimeTicker({ flush = true } = {}) {
   viewerTracker.reset();
 }
 
-function flushSave() {
+function flushSave({ syncOnly = false } = {}) {
   if (saveTimer !== null) {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
   const metrics = store.save(state, { broadcast: true });
   updateStorageIndicator(metrics);
+  if (!syncOnly) {
+    void store.saveAsync(state, { broadcast: false }).then((asyncMetrics) => {
+      updateStorageIndicator(asyncMetrics);
+    });
+  }
 }
 
 function scheduleSave({ immediate = false } = {}) {
@@ -213,15 +223,26 @@ function scheduleSave({ immediate = false } = {}) {
 
 function updateStorageIndicator(metrics = null) {
   const bytes = metrics?.totalBytes ?? store.lastTotalBytes ?? 0;
+  const localBytes = metrics?.localBytes ?? store.lastLocalBytes ?? 0;
+  const savedLocally = metrics?.savedInLocalStorage ?? store.lastSavedInLocalStorage ?? false;
   const trimmed = metrics?.trimmedCount ?? store.lastTrimmedCount ?? 0;
   const kb = (bytes / 1024).toFixed(1);
   const maxKb = (SAFE_COOKIE_BUDGET_BYTES / 1024).toFixed(1);
-  const prefix = store.storageMode === 'cookies' ? 'Cookies' : 'Fallback';
-  els.cookieMeter.textContent = `${prefix}: ${kb} KB / ${maxKb} KB`;
+  const localKb = (localBytes / 1024).toFixed(1);
+  const baseMeter =
+    store.storageMode === 'cookies'
+      ? `Cookies: ${kb} KB / ${maxKb} KB`
+      : `Local: ${localKb} KB`;
+  els.cookieMeter.textContent =
+    store.storageMode === 'cookies' && savedLocally
+      ? `${baseMeter} · Local: ${localKb} KB`
+      : baseMeter;
 
   if (trimmed > 0) {
     els.trimWarning.hidden = false;
-    els.trimWarning.textContent = `Cookie budget reached (${maxKb} KB safe limit): ${trimmed} lowest-score entries were trimmed to keep GitHub Pages headers safe.`;
+    els.trimWarning.textContent = savedLocally
+      ? `Cookie limit reached (${maxKb} KB gzip): ${trimmed} lowest-score entries overflowed to localStorage (kept across reloads here).`
+      : `Cookie budget reached (${maxKb} KB safe limit): ${trimmed} lowest-score entries were trimmed to keep GitHub Pages headers safe.`;
   } else {
     els.trimWarning.hidden = true;
   }
@@ -479,6 +500,23 @@ function renderCategory(categoryId) {
   const obsUrlStr = obsUrl.toString();
   if (obsRollLink) obsRollLink.href = obsUrlStr;
   if (copyObsUrlEl) copyObsUrlEl.textContent = obsUrlStr;
+
+  const urlToken = (categoryObsUrlVersions[categoryId] = (categoryObsUrlVersions[categoryId] || 0) + 1);
+  void Promise.all([
+    encodeChatMessagesUrlParamAsync(state.chatMessages),
+    isCommand
+      ? encodeUrlSnapshotFromParticipantsAsync(eligibleParticipants)
+      : encodeUrlSnapshotEntriesAsync(state.categories[categoryId]),
+  ]).then(([gzChatCfg, gzSnapshot]) => {
+    if (urlToken !== categoryObsUrlVersions[categoryId]) return;
+    if (gzChatCfg) obsUrl.searchParams.set('cm', gzChatCfg);
+    if (gzSnapshot) obsUrl.searchParams.set('data', gzSnapshot);
+    const gzStr = obsUrl.toString();
+    if (gzStr !== obsUrlStr) {
+      if (obsRollLink) obsRollLink.href = gzStr;
+      if (copyObsUrlEl) copyObsUrlEl.textContent = gzStr;
+    }
+  });
 
   // Keep hidden copy source synced
   copySourceEl.textContent = formatCategoryClipboardList(
@@ -922,7 +960,7 @@ for (const catId of CATEGORY_IDS) {
     } else if (catId === 'viewtime') {
       renderCategory('viewtime');
     }
-    flushSave();
+    flushSave({ syncOnly: true });
   };
   document.getElementById(`roll-link-${catId}`)?.addEventListener('click', flushCategoryBeforeOpen);
   document.getElementById(`obs-roll-link-${catId}`)?.addEventListener('click', flushCategoryBeforeOpen);
@@ -1359,6 +1397,11 @@ function updateObsGeneratedUrl() {
     if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
   }
 
+  const applyModalUrlOutput = (targetUrl) => {
+    els.obsUrlOutput.value = targetUrl.toString();
+    els.obsPreviewLink.href = targetUrl.toString();
+  };
+
   if (isRoulette) {
     const cat = els.obsCategorySelect.value;
     url.searchParams.set('category', cat);
@@ -1373,21 +1416,39 @@ function updateObsGeneratedUrl() {
         url.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
       }
     }
+    const snapshotParticipants =
+      cat === 'command' && els.obsSnapshotCheckbox.checked
+        ? getCommandParticipants(state, {
+            weighted: els.obsWeightSelect.value === '1',
+            includeIneligible: false,
+          })
+        : null;
     if (els.obsSnapshotCheckbox.checked) {
       const encoded =
         cat === 'command'
-          ? encodeUrlSnapshotFromParticipants(
-              getCommandParticipants(state, {
-                weighted: els.obsWeightSelect.value === '1',
-                includeIneligible: false,
-              }),
-            )
+          ? encodeUrlSnapshotFromParticipants(snapshotParticipants)
           : encodeUrlSnapshotEntries(state.categories[cat]);
       if (encoded) {
         url.searchParams.set('data', encoded);
       }
     }
     attachObsAuthHashIfEnabled(url);
+    applyModalUrlOutput(url);
+
+    const token = ++obsModalUrlVersion;
+    void Promise.all([
+      encodeChatMessagesUrlParamAsync(state.chatMessages),
+      els.obsSnapshotCheckbox.checked
+        ? cat === 'command'
+          ? encodeUrlSnapshotFromParticipantsAsync(snapshotParticipants)
+          : encodeUrlSnapshotEntriesAsync(state.categories[cat])
+        : Promise.resolve(''),
+    ]).then(([gzChatCfg, gzData]) => {
+      if (token !== obsModalUrlVersion) return;
+      if (gzChatCfg) url.searchParams.set('cm', gzChatCfg);
+      if (gzData) url.searchParams.set('data', gzData);
+      applyModalUrlOutput(url);
+    });
   } else {
     const checked = [...document.querySelectorAll('.obs-cat-check:checked')].map((el) => el.value);
     if (checked.length > 0 && checked.length < CATEGORY_IDS.length) {
@@ -1398,12 +1459,19 @@ function updateObsGeneratedUrl() {
       for (const cat of CATEGORY_IDS) {
         compact[cat] = Object.values(state.categories[cat] || {}).map((e) => [e.displayName, e.amount]);
       }
-      url.searchParams.set('data', encodeCompactPayload(JSON.stringify(compact)));
+      const compactJson = JSON.stringify(compact);
+      url.searchParams.set('data', encodeCompactPayload(compactJson));
+      applyModalUrlOutput(url);
+      const token = ++obsModalUrlVersion;
+      void encodeCompactPayloadAsync(compactJson).then((gzData) => {
+        if (token !== obsModalUrlVersion) return;
+        url.searchParams.set('data', gzData);
+        applyModalUrlOutput(url);
+      });
+      return;
     }
+    applyModalUrlOutput(url);
   }
-
-  els.obsUrlOutput.value = url.toString();
-  els.obsPreviewLink.href = url.toString();
 }
 
 for (const ctrl of [
@@ -1422,24 +1490,22 @@ for (const ctrl of [
 // Import optional snapshot data if passed to index.html?overlay=1&data=...
 if (urlOptions.dataSnapshot) {
   try {
-    import('./compression.js').then(({ decodeCompactPayload }) => {
-      const parsed = JSON.parse(decodeCompactPayload(urlOptions.dataSnapshot));
-      for (const cat of CATEGORY_IDS) {
-        if (Array.isArray(parsed?.[cat])) {
-          for (const [displayName, amount] of parsed[cat]) {
-            if (typeof displayName === 'string' && Number.isFinite(amount) && amount > 0) {
-              state.categories[cat][displayName.toLowerCase()] = {
-                login: displayName.toLowerCase(),
-                displayName,
-                amount: Math.round(amount),
-              };
-            }
+    const parsed = JSON.parse(await decodeCompactPayloadAsync(urlOptions.dataSnapshot));
+    for (const cat of CATEGORY_IDS) {
+      if (Array.isArray(parsed?.[cat])) {
+        for (const [displayName, amount] of parsed[cat]) {
+          if (typeof displayName === 'string' && Number.isFinite(amount) && amount > 0) {
+            state.categories[cat][displayName.toLowerCase()] = {
+              login: displayName.toLowerCase(),
+              displayName,
+              amount: Math.round(amount),
+            };
           }
         }
       }
-      syncAnnouncedCommandUsersFromState();
-      renderAllCategories();
-    });
+    }
+    syncAnnouncedCommandUsersFromState();
+    renderAllCategories();
   } catch {
     // Ignore malformed snapshot query param
   }
@@ -1461,12 +1527,12 @@ store.channel?.addEventListener('message', (event) => {
 // Flush cookies before page unload/hide so no events are lost
 window.addEventListener('pagehide', () => {
   viewerTracker.tick();
-  flushSave();
+  flushSave({ syncOnly: true });
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     viewerTracker.tick();
-    flushSave();
+    flushSave({ syncOnly: true });
   }
 });
 

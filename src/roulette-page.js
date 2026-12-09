@@ -1,13 +1,15 @@
-import { decodeCompactPayload } from './compression.js';
 import {
   CATEGORY_META,
   TrackerCookieStore,
   applyTrackedAmount,
-  decodeChatMessagesUrlParam,
-  decodeUrlSnapshotEntries,
+  decodeChatMessagesUrlParamAsync,
+  decodeUrlSnapshotEntriesAsync,
   encodeChatMessagesUrlParam,
+  encodeChatMessagesUrlParamAsync,
   encodeUrlSnapshotEntries,
+  encodeUrlSnapshotEntriesAsync,
   encodeUrlSnapshotFromParticipants,
+  encodeUrlSnapshotFromParticipantsAsync,
   formatCategoryAmount,
   getCommandParticipants,
   getSortedParticipants,
@@ -27,7 +29,7 @@ import {
 
 const urlOptions = parseUrlOptions();
 const store = new TrackerCookieStore();
-let state = store.load();
+let state = await store.loadAsync();
 
 let activeCategory = urlOptions.category || 'subs';
 let weighted =
@@ -39,11 +41,12 @@ let weighted =
 let removeWinnerAfterRoll = urlOptions.removeWinner;
 let lastWinner = null;
 let snapshotEntries = null;
+let overlayCopyUrlVersion = 0;
 
 // Optional ?data=... snapshot import (for cross-browser OBS URL transfer)
 if (urlOptions.dataSnapshot) {
   try {
-    snapshotEntries = decodeUrlSnapshotEntries(urlOptions.dataSnapshot);
+    snapshotEntries = await decodeUrlSnapshotEntriesAsync(urlOptions.dataSnapshot);
   } catch {
     snapshotEntries = null;
   }
@@ -53,7 +56,7 @@ if (urlOptions.dataSnapshot) {
 let urlChatMessagesOverride = null;
 if (urlOptions.chatMessagesParam) {
   try {
-    urlChatMessagesOverride = decodeChatMessagesUrlParam(urlOptions.chatMessagesParam);
+    urlChatMessagesOverride = await decodeChatMessagesUrlParamAsync(urlOptions.chatMessagesParam);
     if (urlChatMessagesOverride) {
       state.chatMessages = { ...state.chatMessages, ...urlChatMessagesOverride };
     }
@@ -215,6 +218,7 @@ function removeParticipantFromState(login) {
   } else if (state.categories?.[activeCategory]?.[login]) {
     delete state.categories[activeCategory][login];
     store.save(state, { broadcast: true });
+    void store.saveAsync(state, { broadcast: true });
   }
   refreshUI();
 }
@@ -237,7 +241,9 @@ function updateOverlayCopyUrl() {
     const knownRoomId = chatAnnouncer.broadcasterIds.get(ch);
     if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
   }
-  const encodedChatCfg = encodeChatMessagesUrlParam(getEffectiveChatMessagesConfig());
+  const chatCfg = getEffectiveChatMessagesConfig();
+  const participantsSnapshot = snapshotEntries === null ? getActiveParticipants() : null;
+  const encodedChatCfg = encodeChatMessagesUrlParam(chatCfg);
   if (encodedChatCfg) {
     url.searchParams.set('cm', encodedChatCfg);
   }
@@ -252,9 +258,22 @@ function updateOverlayCopyUrl() {
   const encoded =
     snapshotEntries !== null
       ? encodeUrlSnapshotEntries(snapshotEntries)
-      : encodeUrlSnapshotFromParticipants(getActiveParticipants());
+      : encodeUrlSnapshotFromParticipants(participantsSnapshot);
   if (encoded) url.searchParams.set('data', encoded);
   els.overlayUrlHidden.textContent = url.toString();
+
+  const token = ++overlayCopyUrlVersion;
+  void Promise.all([
+    encodeChatMessagesUrlParamAsync(chatCfg),
+    snapshotEntries !== null
+      ? encodeUrlSnapshotEntriesAsync(snapshotEntries)
+      : encodeUrlSnapshotFromParticipantsAsync(participantsSnapshot),
+  ]).then(([gzChatCfg, gzData]) => {
+    if (token !== overlayCopyUrlVersion) return;
+    if (gzChatCfg) url.searchParams.set('cm', gzChatCfg);
+    if (gzData) url.searchParams.set('data', gzData);
+    els.overlayUrlHidden.textContent = url.toString();
+  });
 }
 
 function updateRollButtonState() {
@@ -493,6 +512,7 @@ for (const radio of document.querySelectorAll('input[name="roulette-weight"]')) 
     if (!snapshotEntries) {
       state.weighted[activeCategory] = weighted;
       store.save(state, { broadcast: true });
+      void store.saveAsync(state, { broadcast: true });
     }
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.set('weighted', weighted ? '1' : '0');
@@ -511,6 +531,7 @@ els.soundToggleBtn.addEventListener('click', () => {
   if (!snapshotEntries) {
     state.sound = sfx.enabled;
     store.save(state, { broadcast: true });
+    void store.saveAsync(state, { broadcast: true });
   }
   updateSoundButton();
   updateOverlayCopyUrl();
@@ -531,9 +552,12 @@ store.channel?.addEventListener('message', (event) => {
 setInterval(() => {
   if (wheel.spinning || snapshotEntries) return;
   if (store.hasExternalChange()) {
-    state = store.load();
-    applyTheme(state.theme);
-    refreshUI();
+    void store.loadAsync().then((loaded) => {
+      if (wheel.spinning || snapshotEntries) return;
+      state = loaded;
+      applyTheme(state.theme);
+      refreshUI();
+    });
   }
 }, 1200);
 
@@ -559,7 +583,7 @@ if (urlOptions.overlay && standaloneChannel && !snapshotEntries) {
       if (saveTimer !== null) return;
       saveTimer = setTimeout(() => {
         saveTimer = null;
-        store.save(state, { broadcast: false });
+        void store.saveAsync(state, { broadcast: false });
       }, 800);
     };
     const viewerTracker = new ViewerTimeTracker({

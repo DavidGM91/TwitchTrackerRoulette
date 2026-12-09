@@ -1,17 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { decodeCompactPayload, encodeCompactPayload } from '../src/compression.js';
 import {
+  decodeCompactPayload,
+  decodeCompactPayloadAsync,
+  encodeCompactPayload,
+  encodeCompactPayloadAsync,
+} from '../src/compression.js';
+import {
+  LOCAL_STATE_STORAGE_KEY,
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
   applyTrackedAmount,
   createDefaultState,
   decodeChatMessagesUrlParam,
   decodeUrlSnapshotEntries,
+  decodeUrlSnapshotEntriesAsync,
   deserializeStateFromCookieMap,
+  deserializeStateFromCookieMapAsync,
   encodeChatMessagesUrlParam,
   encodeUrlSnapshotEntries,
+  encodeUrlSnapshotEntriesAsync,
   formatCategoryAmount,
   formatCategoryClipboardList,
   formatDuration,
@@ -75,7 +84,7 @@ function createMockCookieDocument() {
   };
 }
 
-test('compression round-trips ASCII, JSON, and multi-byte emoji/CJK strings', () => {
+test('compression round-trips ASCII, JSON, and multi-byte emoji/CJK strings', async () => {
   const samples = [
     '',
     'hi',
@@ -90,7 +99,17 @@ test('compression round-trips ASCII, JSON, and multi-byte emoji/CJK strings', ()
     const encoded = encodeCompactPayload(sample);
     const decoded = decodeCompactPayload(encoded);
     assert.equal(decoded, sample);
+
+    const gzEncoded = await encodeCompactPayloadAsync(sample);
+    const gzDecoded = await decodeCompactPayloadAsync(gzEncoded);
+    assert.equal(gzDecoded, sample);
   }
+
+  const bigSample = samples[3];
+  const lzwBig = encodeCompactPayload(bigSample);
+  const gzBig = await encodeCompactPayloadAsync(bigSample);
+  assert.ok(gzBig.startsWith('g:'), `Expected g: prefix, got ${gzBig.slice(0, 4)}`);
+  assert.ok(gzBig.length < lzwBig.length, `Expected gzip (${gzBig.length}) < LZW (${lzwBig.length})`);
 });
 
 test('channel normalization accepts handles, URLs, and rejects invalid usernames', () => {
@@ -103,7 +122,7 @@ test('channel normalization accepts handles, URLs, and rejects invalid usernames
   assert.equal(normalizeChannelName(''), '');
 });
 
-test('cookie store round-trips state, cleans stale chunks, and enforces safe header budget', () => {
+test('cookie store round-trips state, cleans stale chunks, and enforces safe header budget', async () => {
   const mockDoc = createMockCookieDocument();
   const store = new TrackerCookieStore({
     document: mockDoc,
@@ -190,6 +209,49 @@ test('cookie store round-trips state, cleans stale chunks, and enforces safe hea
       viewtime: {},
       command: {},
     });
+
+    // Verify hybrid gzip cookie + localStorage store keeps ALL 1500 entries on reload
+    const memMap = new Map();
+    const localStorageMock = {
+      getItem: (k) => memMap.get(k) ?? null,
+      setItem: (k, v) => memMap.set(k, String(v)),
+      removeItem: (k) => memMap.delete(k),
+    };
+    const hybridStore = new TrackerCookieStore({
+      document: mockDoc,
+      storage: localStorageMock,
+      location: { pathname: '/TwitchTrackerRoulette/index.html', protocol: 'https:' },
+      broadcast: false,
+    });
+    try {
+      const hybridMetrics = await hybridStore.saveAsync(hugeState, { broadcast: false });
+      assert.ok(hybridMetrics.totalBytes <= SAFE_COOKIE_BUDGET_BYTES);
+      assert.ok(hybridMetrics.trimmedCount > 0, 'Cookies should still cap at 6.3 KB');
+      assert.equal(hybridMetrics.savedInLocalStorage, true);
+      assert.ok(memMap.get(LOCAL_STATE_STORAGE_KEY).includes('"g:'), 'localStorage should store gzip');
+
+      // Cookie-only decode still decodes g: cookies cleanly with top entries
+      const cookieOnlyAsync = await deserializeStateFromCookieMapAsync(parseCookieString(mockDoc.cookie));
+      assert.equal(cookieOnlyAsync.categories.subs.vip.amount, 25);
+      assert.equal(cookieOnlyAsync.categories.chat.chatter_user_1499.amount, 1500);
+      assert.ok(Object.keys(cookieOnlyAsync.categories.chat).length < 1500);
+
+      // Full reload via hybridStore.loadAsync restores ALL 1500 chatters from gzip localStorage
+      const reloadedHybrid = await hybridStore.loadAsync();
+      assert.equal(Object.keys(reloadedHybrid.categories.chat).length, 1500);
+      assert.equal(reloadedHybrid.categories.chat.chatter_user_0000.amount, 1);
+
+      // Async URL snapshot with gzip fits more & decodes cleanly
+      const gzSnap = await encodeUrlSnapshotEntriesAsync(hugeState.categories.chat, { maxPayloadChars: 2400 });
+      assert.ok(gzSnap.startsWith('g:') && gzSnap.length <= 2400);
+      const gzSnapDecoded = await decodeUrlSnapshotEntriesAsync(gzSnap);
+      assert.equal(gzSnapDecoded.chatter_user_1499.amount, 1500);
+
+      hybridStore.clearAllCookies();
+      assert.equal(memMap.has(LOCAL_STATE_STORAGE_KEY), false);
+    } finally {
+      hybridStore.destroy();
+    }
   } finally {
     store.destroy();
   }
