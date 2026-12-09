@@ -120,7 +120,6 @@ export const MAX_CHUNK_PAYLOAD_CHARS = 3200;
 export const SAFE_COOKIE_BUDGET_BYTES = 6400; // Keeps total Cookie header safely below GitHub Pages/Fastly ~8KB limit
 export const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 export const SYNC_CHANNEL_NAME = 'twitch-tracker-roulette-v1';
-export const DEFAULT_CHANNEL = 'nateacuiki';
 
 const FALLBACK_STORAGE_KEY = 'twitch_tracker_roulette_fallback_v1';
 
@@ -134,7 +133,7 @@ export function normalizeCommandTrigger(raw) {
 export function createDefaultState() {
   return {
     version: 1,
-    channel: DEFAULT_CHANNEL,
+    channel: '',
     theme: 'auto',
     sound: true,
     includeAnonymous: false,
@@ -844,9 +843,9 @@ export function formatCategoryClipboardList(
   const entries =
     categoryId === 'command' && categoryMapOrState?.categories
       ? getCommandParticipants(categoryMapOrState, {
-          weighted: categoryMapOrState.weighted?.command === true,
-          includeIneligible: false,
-        })
+        weighted: categoryMapOrState.weighted?.command === true,
+        includeIneligible: false,
+      })
       : getSortedParticipants(categoryMapOrState, { weighted: true });
 
   if (entries.length === 0) return '';
