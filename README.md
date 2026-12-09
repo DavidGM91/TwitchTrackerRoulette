@@ -4,7 +4,7 @@ A static, zero-build-step web app (ready for **GitHub Pages**) that connects to 
 
 ## Tracked Categories
 
-1. **Subs & Gift Subs** — Tracks subscriptions (`sub`), resubs (`resub`), paid upgrades, single gift subs (`subgift`), and community gift bombs (`submysterygift` without double-counting child `subgift` events).
+1. **Subs & Gift Subs** — Tracks regular subscriptions (`sub`), resubs (`resub`), **Prime subs** (`msg-param-sub-plan=Prime` and `primepaidupgrade`), paid upgrades, **Founder ("firsts") emblems & active Subscriber chat badges** (`badges=founder/...` / `subscriber/...`), single gift subs (`subgift`), and community gift bombs (`submysterygift` without double-counting child `subgift` events).
 2. **Bits Donated** — Tracks bits cheered (`PRIVMSG` with `bits` tag) and cumulative total per donor.
 3. **Chat Characters** — Tracks chatters and cumulative character count across chat messages (supports `/me` action strips and Unicode code points).
 4. **Viewer Time** — Tracks time viewers spend in the channel chat via Twitch IRC membership (`353` / `JOIN` / `PART`) and chat activity, stored as seconds and formatted as durations (`45s`, `12m 30s`, `1h 15m`).

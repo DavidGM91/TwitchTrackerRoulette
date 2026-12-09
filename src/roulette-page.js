@@ -2,6 +2,7 @@ import { decodeCompactPayload } from './compression.js';
 import {
   CATEGORY_META,
   TrackerCookieStore,
+  applySubEventWithBadgeDedup,
   applyTrackedAmount,
   decodeChatMessagesUrlParam,
   decodeUrlSnapshotEntries,
@@ -546,10 +547,14 @@ if (urlOptions.overlay && standaloneChannel && !snapshotEntries) {
       }
     }, 10_000);
 
+    const badgeSeededSubs = new Set();
     const irc = new TwitchIrcClient({
       getCommandOptions: () => ({
         commandEnabled: state.commandEnabled !== false,
         commandTrigger: urlOptions.commandTrigger || state.commandTrigger || '!join',
+      }),
+      getSubTrackingOptions: () => ({
+        includeSubBadges: state.includeSubBadges !== false,
       }),
       onRoomId: (ch, roomId) => chatAnnouncer.rememberRoomId(ch, roomId),
       onPresence: (presence) => {
@@ -567,7 +572,11 @@ if (urlOptions.overlay && standaloneChannel && !snapshotEntries) {
         if (evt.isAnonymous && !state.includeAnonymous) return;
         if (state.ignoredUsers?.includes(evt.login)) return;
         viewerTracker.noteActivity(evt.login, evt.displayName);
-        if (!applyTrackedAmount(state, evt)) return;
+        if (evt.category === 'subs') {
+          if (applySubEventWithBadgeDedup(state, evt, badgeSeededSubs) === 'ignored') return;
+        } else if (!applyTrackedAmount(state, evt)) {
+          return;
+        }
         if (!wheel.spinning) {
           refreshUI();
         }

@@ -5,6 +5,7 @@ import { decodeCompactPayload, encodeCompactPayload } from '../src/compression.j
 import {
   SAFE_COOKIE_BUDGET_BYTES,
   TrackerCookieStore,
+  applySubEventWithBadgeDedup,
   applyTrackedAmount,
   createDefaultState,
   decodeChatMessagesUrlParam,
@@ -249,6 +250,76 @@ test('Twitch IRC parser tracks subs, gift bombs without double counting, bits, a
   const singleEvents = parser.extractEvents(singleGift);
   assert.equal(singleEvents.length, 1);
   assert.equal(singleEvents[0].amount, 1);
+
+  // Prime subscription USERNOTICE
+  const primeSub = parseIrcLine(
+    '@badges=subscriber/0,premium/1;display-name=PrimeFan;login=primefan;msg-id=sub;msg-param-sub-plan=Prime :tmi.twitch.tv USERNOTICE #test',
+  );
+  const primeEvents = parser.extractEvents(primeSub);
+  assert.equal(primeEvents.length, 1);
+  assert.equal(primeEvents[0].detail, 'Subscribed (Prime)');
+
+  // Founder emblem + Prime resub USERNOTICE
+  const founderSub = parseIrcLine(
+    '@badges=founder/0,premium/1;display-name=EarlySupporter;login=earlysupporter;msg-id=resub;msg-param-sub-plan=Prime :tmi.twitch.tv USERNOTICE #test :Founder month 12!',
+  );
+  const founderEvents = parser.extractEvents(founderSub);
+  assert.equal(founderEvents.length, 1);
+  assert.equal(founderEvents[0].detail, 'Resubscribed (Prime · Founder)');
+
+  // PRIVMSG badge seeding: Founder emblem & Subscriber+Prime emblem seed once, standalone premium does NOT
+  const founderChat = parseIrcLine(
+    '@badges=founder/0;display-name=FounderUser :founderuser!founderuser@founderuser.tmi.twitch.tv PRIVMSG #test :hello!',
+  );
+  const founderChatEvts = parser.extractEvents(founderChat, { includeSubBadges: true });
+  const founderSeed = founderChatEvts.find((e) => e.category === 'subs');
+  assert.ok(founderSeed && founderSeed.isBadgeSeed);
+  assert.equal(founderSeed.detail, 'Founder emblem');
+
+  const primeChat = parseIrcLine(
+    '@badges=subscriber/3,premium/1;subscriber=1;display-name=PrimeChatter :primechatter!primechatter@primechatter.tmi.twitch.tv PRIVMSG #test :hi',
+  );
+  const primeChatSeed = parser
+    .extractEvents(primeChat, { includeSubBadges: true })
+    .find((e) => e.category === 'subs');
+  assert.ok(primeChatSeed && primeChatSeed.isBadgeSeed);
+  assert.equal(primeChatSeed.detail, 'Subscriber emblem (Prime)');
+
+  // Unsubscribed user with only global Prime Gaming badge must NOT be added to Subs
+  const nonSubPrime = parseIrcLine(
+    '@badges=premium/1;subscriber=0;display-name=NonSub :nonsub!nonsub@nonsub.tmi.twitch.tv PRIVMSG #test :hi',
+  );
+  assert.equal(
+    parser.extractEvents(nonSubPrime, { includeSubBadges: true }).some((e) => e.category === 'subs'),
+    false,
+  );
+
+  // Deduplication: badge seed -> chat again (stays 1) -> official resub (stays 1) -> gift 5 (becomes 6)
+  const dedupState = createDefaultState();
+  const seededSet = new Set();
+  assert.equal(applySubEventWithBadgeDedup(dedupState, founderSeed, seededSet), 'seeded');
+  assert.equal(applySubEventWithBadgeDedup(dedupState, founderSeed, seededSet), 'ignored');
+  assert.equal(dedupState.categories.subs.founderuser.amount, 1);
+
+  assert.equal(
+    applySubEventWithBadgeDedup(
+      dedupState,
+      { category: 'subs', login: 'founderuser', displayName: 'FounderUser', amount: 1 },
+      seededSet,
+    ),
+    'converted',
+  );
+  assert.equal(dedupState.categories.subs.founderuser.amount, 1);
+
+  assert.equal(
+    applySubEventWithBadgeDedup(
+      dedupState,
+      { category: 'subs', login: 'founderuser', displayName: 'FounderUser', amount: 5, isGift: true },
+      seededSet,
+    ),
+    'applied',
+  );
+  assert.equal(dedupState.categories.subs.founderuser.amount, 6);
 });
 
 test('roulette weighted vs equal selection and slice layout behave deterministically', () => {

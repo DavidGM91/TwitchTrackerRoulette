@@ -105,6 +105,22 @@ export function stripCtcpAction(text) {
   return text;
 }
 
+export function parseIrcBadges(badgesTag) {
+  const badges = new Map();
+  if (typeof badgesTag !== 'string' || !badgesTag) return badges;
+  for (const part of badgesTag.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const slashIdx = trimmed.indexOf('/');
+    if (slashIdx > 0) {
+      badges.set(trimmed.slice(0, slashIdx).toLowerCase(), trimmed.slice(slashIdx + 1));
+    } else {
+      badges.set(trimmed.toLowerCase(), '1');
+    }
+  }
+  return badges;
+}
+
 export function countChatCharacters(text) {
   const cleaned = stripCtcpAction(text).trim();
   if (!cleaned) return 0;
@@ -192,6 +208,8 @@ export class TwitchEventTrackerParser {
     const commandEnabled = typeof options === 'object' ? options.commandEnabled !== false : false;
     const commandTrigger =
       typeof options === 'object' ? normalizeCommandTrigger(options.commandTrigger ?? '') : '';
+    const includeSubBadges =
+      typeof options === 'object' ? options.includeSubBadges !== false : false;
 
     if (!parsed) return [];
     this.#pruneExpired(now);
@@ -203,6 +221,32 @@ export class TwitchEventTrackerParser {
       const login = (tags.login || prefixLogin || '').toLowerCase();
       if (!login) return events;
       const displayName = tags['display-name'] || login;
+      const badges = parseIrcBadges(tags.badges);
+
+      // Active Founder ("firsts" emblem) or Subscriber (regular/Prime/gifted) badge detection
+      if (includeSubBadges) {
+        const isFounder = badges.has('founder');
+        const isSubscriber = badges.has('subscriber') || tags.subscriber === '1';
+        const hasPrimeBadge = badges.has('premium');
+        if (isFounder || isSubscriber) {
+          const badgeKind = isFounder
+            ? hasPrimeBadge
+              ? 'Founder & Prime emblem'
+              : 'Founder emblem'
+            : hasPrimeBadge
+              ? 'Subscriber emblem (Prime)'
+              : 'Subscriber emblem';
+          events.push({
+            category: 'subs',
+            login,
+            displayName,
+            amount: 1,
+            isAnonymous: false,
+            isBadgeSeed: true,
+            detail: badgeKind,
+          });
+        }
+      }
 
       // Bits / Cheer tracking
       if (tags.bits) {
@@ -258,7 +302,7 @@ export class TwitchEventTrackerParser {
       const rawLogin = (tags.login || prefixLogin || '').toLowerCase();
       const rawDisplay = tags['display-name'] || rawLogin;
 
-      // Individual subs, resubs, and paid upgrades
+      // Individual subs, resubs, Prime subs, Founder subs, and paid upgrades
       if (
         msgId === 'sub' ||
         msgId === 'resub' ||
@@ -267,14 +311,30 @@ export class TwitchEventTrackerParser {
         msgId === 'anongiftpaidupgrade'
       ) {
         if (!rawLogin) return events;
-        const label = msgId === 'resub' ? 'Resubscribed' : 'Subscribed';
+        const badges = parseIrcBadges(tags.badges);
+        const subPlan = (tags['msg-param-sub-plan'] || '').trim();
+        const isPrime = /^prime$/i.test(subPlan) || msgId === 'primepaidupgrade';
+        const isFounder = badges.has('founder');
+        const qualifiers = [];
+        if (isPrime && msgId !== 'primepaidupgrade') qualifiers.push('Prime');
+        if (isFounder) qualifiers.push('Founder');
+        const suffix = qualifiers.length > 0 ? ` (${qualifiers.join(' · ')})` : '';
+
+        const baseLabel =
+          msgId === 'resub'
+            ? 'Resubscribed'
+            : msgId === 'primepaidupgrade'
+              ? 'Upgraded Prime sub'
+              : msgId === 'giftpaidupgrade' || msgId === 'anongiftpaidupgrade'
+                ? 'Upgraded gift sub'
+                : 'Subscribed';
         events.push({
           category: 'subs',
           login: rawLogin,
           displayName: rawDisplay || rawLogin,
           amount: 1,
           isAnonymous: false,
-          detail: label,
+          detail: `${baseLabel}${suffix}`,
         });
         return events;
       }
@@ -307,6 +367,7 @@ export class TwitchEventTrackerParser {
           displayName,
           amount: count,
           isAnonymous,
+          isGift: true,
           detail: `Gifted ${count} community ${count === 1 ? 'sub' : 'subs'}`,
         });
         return events;
@@ -335,6 +396,7 @@ export class TwitchEventTrackerParser {
           displayName,
           amount: 1,
           isAnonymous,
+          isGift: true,
           detail: `Gifted 1 sub to ${recipient}`,
         });
       }
@@ -461,7 +523,15 @@ export class ViewerTimeTracker {
  * Anonymous read-only Twitch IRC WebSocket client (wss://irc-ws.chat.twitch.tv:443).
  */
 export class TwitchIrcClient {
-  constructor({ onStatus, onEvent, onPresence, onNotice, onRoomId, getCommandOptions } = {}) {
+  constructor({
+    onStatus,
+    onEvent,
+    onPresence,
+    onNotice,
+    onRoomId,
+    getCommandOptions,
+    getSubTrackingOptions,
+  } = {}) {
     this.onStatus = onStatus ?? (() => {});
     this.onEvent = onEvent ?? (() => {});
     this.onPresence = onPresence ?? (() => {});
@@ -469,6 +539,8 @@ export class TwitchIrcClient {
     this.onRoomId = onRoomId ?? (() => {});
     this.getCommandOptions =
       getCommandOptions ?? (() => ({ commandEnabled: true, commandTrigger: '!join' }));
+    this.getSubTrackingOptions =
+      getSubTrackingOptions ?? (() => ({ includeSubBadges: true }));
     this.ws = null;
     this.channel = '';
     this.manualDisconnect = false;
@@ -642,9 +714,11 @@ export class TwitchIrcClient {
     }
 
     const cmdOpts = this.getCommandOptions?.() ?? {};
+    const subOpts = this.getSubTrackingOptions?.() ?? {};
     const events = this.parser.extractEvents(parsed, {
       commandEnabled: cmdOpts.commandEnabled !== false,
       commandTrigger: cmdOpts.commandTrigger ?? '!join',
+      includeSubBadges: subOpts.includeSubBadges !== false,
     });
     for (const evt of events) {
       this.onEvent(evt);
