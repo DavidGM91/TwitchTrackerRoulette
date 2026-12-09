@@ -25,6 +25,7 @@ import {
   completeTwitchAuthRedirect,
   getCleanRedirectUri,
   loadStoredClientId,
+  resolveCommandChatReply,
   saveStoredClientId,
   signOutTwitchAuth,
 } from './twitch-chat.js';
@@ -128,6 +129,18 @@ let pendingResetTarget = null;
 let copyFormat = 'amounts';
 let simCounter = 0;
 let viewTimeTickTimer = null;
+
+function syncAnnouncedCommandUsersFromState() {
+  for (const login of [...announcedCommandUsers]) {
+    if (!state.categories.command?.[login]) {
+      announcedCommandUsers.delete(login);
+    }
+  }
+  for (const row of getCommandParticipants(state, { includeIneligible: false })) {
+    announcedCommandUsers.add(row.login);
+  }
+}
+syncAnnouncedCommandUsersFromState();
 
 function creditViewerTime(login, displayName, seconds) {
   if (!login || seconds <= 0 || isUserIgnored(login)) return;
@@ -314,72 +327,65 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
   scheduleSave({ immediate: evt.category !== 'chat' && evt.category !== 'viewtime' && !evt.isBadgeSeed });
 
   // Dispatch optional streamer-selected Twitch chat messages (skip offline simulations & badge seeds)
-  if (!simulated && state.channel && chatAnnouncer.isSignedIn()) {
-    if (evt.category === 'subs' && !evt.isBadgeSeed) {
-      chatAnnouncer.enqueueOptional({
-        channel: state.channel,
-        messageId: 'subThanks',
-        chatMessagesConfig: state.chatMessages,
-        vars: {
-          user: evt.displayName,
-          amount: formatCategoryAmount('subs', evt.amount),
-          detail: evt.detail,
-        },
+  if (!simulated) {
+    if (evt.category === 'command') {
+      const reply = resolveCommandChatReply({
+        login: evt.login,
+        displayName: evt.displayName,
+        commandTrigger: state.commandTrigger || '!join',
+        watchSeconds: state.categories.viewtime[evt.login]?.amount || 0,
+        minWatchMinutes: state.commandMinWatchMinutes,
+        alreadyOnList: announcedCommandUsers.has(evt.login),
       });
-    } else if (evt.category === 'bits') {
-      chatAnnouncer.enqueueOptional({
-        channel: state.channel,
-        messageId: 'bitsThanks',
-        chatMessagesConfig: state.chatMessages,
-        vars: {
-          user: evt.displayName,
-          amount: formatCategoryAmount('bits', evt.amount),
-          detail: evt.detail,
-        },
-      });
-    } else if (evt.category === 'command') {
-      const watchSec = state.categories.viewtime[evt.login]?.amount || 0;
-      const watchedMin = Math.floor(watchSec / 60);
-      const minWatch = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
-      const eligible = watchSec >= minWatch * 60;
+      if (reply.markJoined) {
+        announcedCommandUsers.add(evt.login);
+      }
 
-      if (eligible && !announcedCommandUsers.has(evt.login)) {
+      if (state.channel && chatAnnouncer.isSignedIn()) {
         const queued = chatAnnouncer.enqueueOptional({
           channel: state.channel,
-          messageId: 'commandJoined',
+          messageId: reply.messageId,
           chatMessagesConfig: state.chatMessages,
-          vars: {
-            user: evt.displayName,
-            command: state.commandTrigger || '!join',
-            watched: watchedMin,
-            min_watch: minWatch,
-            category: 'Chat Command',
-          },
+          cooldownKey: reply.cooldownKey,
+          cooldownMs: reply.cooldownMs,
+          vars: reply.vars,
         });
-        if (queued) {
-          announcedCommandUsers.add(evt.login);
-        }
-      } else if (!eligible) {
-        const queued = chatAnnouncer.enqueueOptional({
-          channel: state.channel,
-          messageId: 'commandBelowMin',
-          chatMessagesConfig: state.chatMessages,
-          cooldownKey: `below:${evt.login}`,
-          cooldownMs: 10_000,
-          vars: {
-            user: evt.displayName,
-            command: state.commandTrigger || '!join',
-            watched: watchedMin,
-            min_watch: minWatch,
-          },
-        });
-        if (!queued && state.chatMessages?.commandJoined?.enabled && !state.chatMessages?.commandBelowMin?.enabled) {
+        if (
+          reply.messageId === 'commandBelowMin' &&
+          !queued &&
+          state.chatMessages?.commandJoined?.enabled &&
+          !state.chatMessages?.commandBelowMin?.enabled
+        ) {
           pushFeedItem({
             category: 'command',
             displayName: evt.displayName,
             detail: 'Below min watch time — enable "Command below minimum watch time" in Twitch Chat Messages below to reply in chat',
           });
         }
+      }
+    } else if (state.channel && chatAnnouncer.isSignedIn()) {
+      if (evt.category === 'subs' && !evt.isBadgeSeed) {
+        chatAnnouncer.enqueueOptional({
+          channel: state.channel,
+          messageId: 'subThanks',
+          chatMessagesConfig: state.chatMessages,
+          vars: {
+            user: evt.displayName,
+            amount: formatCategoryAmount('subs', evt.amount),
+            detail: evt.detail,
+          },
+        });
+      } else if (evt.category === 'bits') {
+        chatAnnouncer.enqueueOptional({
+          channel: state.channel,
+          messageId: 'bitsThanks',
+          chatMessagesConfig: state.chatMessages,
+          vars: {
+            user: evt.displayName,
+            amount: formatCategoryAmount('bits', evt.amount),
+            detail: evt.detail,
+          },
+        });
       }
     }
   }
@@ -570,6 +576,8 @@ function renderCategory(categoryId) {
         delete state.categories[categoryId][entry.login];
         if (categoryId === 'command') {
           announcedCommandUsers.delete(entry.login);
+          chatAnnouncer.clearCooldowns(`already:${entry.login}`);
+          chatAnnouncer.clearCooldowns(`below:${entry.login}`);
         } else if (categoryId === 'subs') {
           badgeSeededSubs.delete(entry.login);
         }
@@ -615,15 +623,16 @@ function renderChatAnnouncementsUI() {
   }
   if (els.commandChatHint) {
     const joinedOn = Boolean(state.chatMessages?.commandJoined?.enabled);
+    const alreadyOn = Boolean(state.chatMessages?.commandAlreadyJoined?.enabled);
     const belowOn = Boolean(state.chatMessages?.commandBelowMin?.enabled);
-    if (!joinedOn && !belowOn) {
+    if (!joinedOn && !alreadyOn && !belowOn) {
       els.commandChatHint.textContent =
         'Chat replies are off (enable in Twitch Chat Messages below).';
     } else if (!signedIn) {
       els.commandChatHint.textContent =
         'Chat reply enabled — click Sign In with Twitch below to post in chat.';
     } else {
-      els.commandChatHint.textContent = `Chat replies active as @${chatAnnouncer.auth.login || 'twitch_user'} (Joined: ${joinedOn ? 'ON' : 'OFF'} · Below min: ${belowOn ? 'ON' : 'OFF'}).`;
+      els.commandChatHint.textContent = `Chat replies active as @${chatAnnouncer.auth.login || 'twitch_user'} (Joined: ${joinedOn ? 'ON' : 'OFF'} · Already: ${alreadyOn ? 'ON' : 'OFF'} · Below min: ${belowOn ? 'ON' : 'OFF'}).`;
     }
   }
 
@@ -759,6 +768,7 @@ const irc = new TwitchIrcClient({
     const hadId = chatAnnouncer.broadcasterIds.has(ch);
     chatAnnouncer.rememberRoomId(ch, roomId);
     if (!hadId) {
+      syncAnnouncedCommandUsersFromState();
       renderAllCategories();
       updateObsGeneratedUrl();
     }
@@ -860,6 +870,9 @@ for (const form of document.querySelectorAll('.manual-add-form')) {
       const watchSec = state.categories.viewtime[login]?.amount || 0;
       const minWatch = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
       const eligible = watchSec >= minWatch * 60;
+      if (eligible) {
+        announcedCommandUsers.add(login);
+      }
       pushFeedItem(
         {
           category: 'command',
@@ -976,6 +989,8 @@ els.resetDialog.addEventListener('close', () => {
   if (pendingResetTarget === 'all') {
     state.categories = { subs: {}, bits: {}, chat: {}, viewtime: {}, command: {} };
     announcedCommandUsers.clear();
+    chatAnnouncer.clearCooldowns('already:');
+    chatAnnouncer.clearCooldowns('below:');
     badgeSeededSubs.clear();
     feedItems.length = 0;
     renderEventFeed();
@@ -985,6 +1000,8 @@ els.resetDialog.addEventListener('close', () => {
     state.categories[pendingResetTarget] = {};
     if (pendingResetTarget === 'command') {
       announcedCommandUsers.clear();
+      chatAnnouncer.clearCooldowns('already:');
+      chatAnnouncer.clearCooldowns('below:');
     } else if (pendingResetTarget === 'subs') {
       badgeSeededSubs.clear();
     }
@@ -1043,6 +1060,8 @@ els.commandTriggerInput?.addEventListener('change', (event) => {
   state.commandTrigger = cleanCmd;
   event.target.value = cleanCmd;
   announcedCommandUsers.clear();
+  chatAnnouncer.clearCooldowns('already:');
+  chatAnnouncer.clearCooldowns('below:');
   renderCategory('command');
   scheduleSave({ immediate: true });
   updateObsGeneratedUrl();
@@ -1109,6 +1128,8 @@ els.chatMessagesList?.addEventListener('change', (event) => {
     state.chatMessages[id].enabled = check.checked;
     if (id === 'commandBelowMin') {
       chatAnnouncer.clearCooldowns('below:');
+    } else if (id === 'commandAlreadyJoined') {
+      chatAnnouncer.clearCooldowns('already:');
     }
     renderChatAnnouncementsUI();
     renderAllCategories();
@@ -1141,6 +1162,7 @@ els.chatMessagesList?.addEventListener('click', (event) => {
 els.enableAllMsgsBtn?.addEventListener('click', () => {
   for (const id of CHAT_MESSAGE_IDS) state.chatMessages[id].enabled = true;
   chatAnnouncer.clearCooldowns('below:');
+  chatAnnouncer.clearCooldowns('already:');
   renderChatAnnouncementsUI();
   renderAllCategories();
   updateObsGeneratedUrl();
@@ -1294,6 +1316,7 @@ els.importJsonInput.addEventListener('change', async (event) => {
       const clean = normalizeChannelName(imported.channel);
       if (clean) state.channel = clean;
     }
+    syncAnnouncedCommandUsersFromState();
     renderControlState();
     flushSave();
     announcePolite(els.srAnnouncer, 'Imported tracker data into cookies.');
@@ -1403,6 +1426,7 @@ if (urlOptions.dataSnapshot) {
           }
         }
       }
+      syncAnnouncedCommandUsersFromState();
       renderAllCategories();
     });
   } catch {
@@ -1415,6 +1439,7 @@ store.channel?.addEventListener('message', (event) => {
   const msg = event.data;
   if (msg?.type === 'state-update' && msg.state) {
     state = msg.state;
+    syncAnnouncedCommandUsersFromState();
     applyTheme(state.theme);
     renderControlState();
   } else if (msg?.type === 'ping-tracker') {

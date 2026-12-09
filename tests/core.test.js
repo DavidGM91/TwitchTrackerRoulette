@@ -38,6 +38,7 @@ import {
   generatePkceVerifier,
   getCleanRedirectUri,
   getEffectiveClientId,
+  resolveCommandChatReply,
 } from '../src/twitch-chat.js';
 import {
   TwitchEventTrackerParser,
@@ -694,4 +695,87 @@ test('optional chat message announcer respects toggles, templates, cooldowns, an
   assert.equal(decodedCm.spinStart.template, 'Rolling {category}!');
   assert.equal(decodedCm.spinWinner.enabled, true);
   assert.equal(decodedCm.subThanks.enabled, false);
+
+  // Verify resolveCommandChatReply selects below-min, first join, or already-on-list
+  const replyBelow = resolveCommandChatReply({
+    login: 'Alice',
+    displayName: 'Alice',
+    commandTrigger: '!join',
+    watchSeconds: 120,
+    minWatchMinutes: 5,
+    alreadyOnList: false,
+  });
+  assert.equal(replyBelow.eligible, false);
+  assert.equal(replyBelow.markJoined, false);
+  assert.equal(replyBelow.messageId, 'commandBelowMin');
+  assert.equal(replyBelow.cooldownKey, 'below:alice');
+
+  const replyJoin = resolveCommandChatReply({
+    login: 'Alice',
+    displayName: 'Alice',
+    commandTrigger: '!join',
+    watchSeconds: 300,
+    minWatchMinutes: 5,
+    alreadyOnList: false,
+  });
+  assert.equal(replyJoin.eligible, true);
+  assert.equal(replyJoin.markJoined, true);
+  assert.equal(replyJoin.messageId, 'commandJoined');
+
+  const replyAlready = resolveCommandChatReply({
+    login: 'Alice',
+    displayName: 'Alice',
+    commandTrigger: '!join',
+    watchSeconds: 360,
+    minWatchMinutes: 5,
+    alreadyOnList: true,
+  });
+  assert.equal(replyAlready.eligible, true);
+  assert.equal(replyAlready.markJoined, false);
+  assert.equal(replyAlready.messageId, 'commandAlreadyJoined');
+  assert.equal(replyAlready.cooldownKey, 'already:alice');
+
+  // Verify commandAlreadyJoined payload + cooldown + cookie round-trip
+  state.chatMessages.commandAlreadyJoined.enabled = true;
+  state.chatMessages.commandAlreadyJoined.template = '@{user} already entered {command}!';
+  const sentAlready = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: replyAlready.messageId,
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: replyAlready.cooldownKey,
+    cooldownMs: replyAlready.cooldownMs,
+    vars: replyAlready.vars,
+  });
+  assert.equal(sentAlready, true);
+  await new Promise((r) => setTimeout(r, 30));
+  const lastCallBody = JSON.parse(calls[calls.length - 1].init.body);
+  assert.equal(lastCallBody.message, '@Alice already entered !join!');
+
+  const dupAlready = retryAnnouncer.enqueueOptional({
+    channel: 'mychannel',
+    messageId: replyAlready.messageId,
+    chatMessagesConfig: state.chatMessages,
+    cooldownKey: replyAlready.cooldownKey,
+    cooldownMs: replyAlready.cooldownMs,
+    vars: replyAlready.vars,
+  });
+  assert.equal(dupAlready, false);
+
+  const mockDoc = createMockCookieDocument();
+  const cmdStore = new TrackerCookieStore({
+    document: mockDoc,
+    location: { pathname: '/TwitchTrackerRoulette/index.html', protocol: 'https:' },
+    broadcast: false,
+  });
+  try {
+    cmdStore.save(state, { broadcast: false });
+    const restoredState = cmdStore.load();
+    assert.equal(restoredState.chatMessages.commandAlreadyJoined.enabled, true);
+    assert.equal(
+      restoredState.chatMessages.commandAlreadyJoined.template,
+      '@{user} already entered {command}!',
+    );
+  } finally {
+    cmdStore.destroy();
+  }
 });

@@ -64,6 +64,12 @@ export const CHAT_MESSAGE_DEFS = Object.freeze({
     description: 'Posted once when a viewer qualifies and joins the command list.',
     defaultTemplate: '@{user} joined the {command} roulette list!',
   },
+  commandAlreadyJoined: {
+    id: 'commandAlreadyJoined',
+    label: 'Command already on list',
+    description: 'Replies when an eligible viewer runs the command after already joining.',
+    defaultTemplate: '@{user}, you are already on the {command} roulette list!',
+  },
   commandBelowMin: {
     id: 'commandBelowMin',
     label: 'Command below minimum watch time',

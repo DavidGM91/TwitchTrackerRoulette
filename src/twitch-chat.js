@@ -546,3 +546,58 @@ export class TwitchChatAnnouncer {
     }
   }
 }
+
+/**
+ * Determine which optional Twitch chat reply applies for a tracked chat command event.
+ */
+export function resolveCommandChatReply({
+  login,
+  displayName,
+  commandTrigger = '!join',
+  watchSeconds = 0,
+  minWatchMinutes = 0,
+  alreadyOnList = false,
+}) {
+  const cleanLogin = normalizeChannelName(login);
+  const numericWatchSec = Math.max(0, Number(watchSeconds) || 0);
+  const watchedMin = Math.floor(numericWatchSec / 60);
+  const minWatch = Math.max(0, Number(minWatchMinutes) || 0);
+  const eligible = numericWatchSec >= minWatch * 60;
+  const command = commandTrigger || '!join';
+  const vars = {
+    user: displayName || cleanLogin,
+    command,
+    watched: watchedMin,
+    min_watch: minWatch,
+    category: 'Chat Command',
+  };
+
+  if (!eligible) {
+    return {
+      eligible: false,
+      markJoined: false,
+      messageId: 'commandBelowMin',
+      cooldownKey: `below:${cleanLogin}`,
+      cooldownMs: 10_000,
+      vars,
+    };
+  }
+  if (alreadyOnList) {
+    return {
+      eligible: true,
+      markJoined: false,
+      messageId: 'commandAlreadyJoined',
+      cooldownKey: `already:${cleanLogin}`,
+      cooldownMs: 10_000,
+      vars,
+    };
+  }
+  return {
+    eligible: true,
+    markJoined: true,
+    messageId: 'commandJoined',
+    cooldownKey: '',
+    cooldownMs: 0,
+    vars,
+  };
+}
