@@ -205,7 +205,7 @@ function updateStorageIndicator(metrics = null) {
   }
 }
 
-function pushFeedItem(evt, { simulated = false } = {}) {
+function pushFeedItem(evt, { simulated = false, manual = false } = {}) {
   const now = new Date();
   const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   feedItems.unshift({
@@ -215,6 +215,7 @@ function pushFeedItem(evt, { simulated = false } = {}) {
     detail: evt.detail,
     timeStr,
     simulated,
+    manual,
   });
   if (feedItems.length > 25) {
     feedItems.length = 25;
@@ -245,7 +246,12 @@ function renderEventFeed() {
     const userStrong = document.createElement('strong');
     userStrong.textContent = item.displayName;
     text.append(userStrong, ` — ${item.detail}`);
-    if (item.simulated) {
+    if (item.manual) {
+      const manBadge = document.createElement('span');
+      manBadge.className = 'sim-pill';
+      manBadge.textContent = 'manual';
+      text.append(' ', manBadge);
+    } else if (item.simulated) {
       const simBadge = document.createElement('span');
       simBadge.className = 'sim-pill';
       simBadge.textContent = 'sim';
@@ -750,6 +756,103 @@ for (const catId of CATEGORY_IDS) {
       updateObsGeneratedUrl();
     });
   }
+}
+
+// Manual entry addition forms for every category
+function parseManualUsername(raw) {
+  const clean = String(raw || '').trim().replace(/^[@#]+/, '');
+  if (!clean) return null;
+  const displayName = clean.slice(0, 40);
+  return {
+    login: displayName.toLowerCase(),
+    displayName,
+  };
+}
+
+for (const form of document.querySelectorAll('.manual-add-form')) {
+  const userInput = form.querySelector('input[name="username"]');
+  userInput?.addEventListener('input', () => userInput.setCustomValidity(''));
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const catId = form.getAttribute('data-add-category');
+    if (!CATEGORY_IDS.includes(catId)) return;
+
+    const parsedUser = parseManualUsername(userInput?.value);
+    if (!parsedUser) {
+      userInput?.setCustomValidity('Enter a username.');
+      userInput?.reportValidity();
+      return;
+    }
+
+    const { login, displayName } = parsedUser;
+
+    if (catId === 'command') {
+      const watchInput = form.querySelector('input[name="watchMinutes"]');
+      const rawWatch = watchInput?.value?.trim() || '';
+      if (rawWatch !== '') {
+        const mins = Math.max(0, Math.round(Number(rawWatch) || 0));
+        if (mins > 0) {
+          applyTrackedAmount(state, {
+            category: 'viewtime',
+            login,
+            displayName,
+            amount: mins * 60,
+          });
+          renderCategory('viewtime');
+        }
+      }
+      applyTrackedAmount(state, { category: 'command', login, displayName, amount: 1 });
+      const watchSec = state.categories.viewtime[login]?.amount || 0;
+      const minWatch = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
+      const eligible = watchSec >= minWatch * 60;
+      pushFeedItem(
+        {
+          category: 'command',
+          displayName,
+          detail: eligible
+            ? `Added manually to ${state.commandTrigger || '!join'}`
+            : `Added manually (below ${minWatch}m min watch)`,
+        },
+        { manual: true },
+      );
+      renderCategory('command');
+      flushSave();
+      announcePolite(
+        els.srAnnouncer,
+        eligible
+          ? `Added ${displayName} to Chat Command.`
+          : `Added ${displayName} to Chat Command (currently below ${minWatch}m minimum watch time).`,
+      );
+      if (userInput) userInput.value = '';
+      if (watchInput) watchInput.value = '';
+      return;
+    }
+
+    const amountInput = form.querySelector('input[name="amount"]');
+    const rawAmount = Math.round(Number(amountInput?.value) || 0);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      amountInput?.reportValidity();
+      return;
+    }
+
+    const amountToStore = catId === 'viewtime' ? rawAmount * 60 : rawAmount;
+    applyTrackedAmount(state, {
+      category: catId,
+      login,
+      displayName,
+      amount: amountToStore,
+    });
+    const detail = `Added ${formatCategoryAmount(catId, amountToStore)} manually`;
+    pushFeedItem({ category: catId, displayName, detail }, { manual: true });
+    renderCategory(catId);
+    if (catId === 'viewtime') {
+      renderCategory('command');
+    }
+    flushSave();
+    announcePolite(els.srAnnouncer, `Added ${displayName} (${formatCategoryAmount(catId, amountToStore)}) to ${CATEGORY_META[catId].label}.`);
+    if (userInput) userInput.value = '';
+  });
 }
 
 // Roll Roulette, Open OBS, & Copy OBS URL: ensure latest state (including elapsed viewtime) is flushed first

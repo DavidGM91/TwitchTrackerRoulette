@@ -712,6 +712,41 @@
     gap: 0.5rem;
   }
 
+  .manual-add-details {
+    padding: 0.5rem 0.7rem;
+    border-radius: 0.65rem;
+    background-color: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .manual-add-details > summary {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    cursor: pointer;
+    min-block-size: 1.75rem;
+    display: flex;
+    align-items: center;
+  }
+
+  .manual-add-details[open] > summary {
+    margin-block-end: 0.6rem;
+    color: var(--text-primary);
+  }
+
+  .manual-add-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem auto;
+    gap: 0.5rem;
+    align-items: end;
+  }
+
+  @media (max-width: 420px) {
+    .manual-add-form {
+      grid-template-columns: 1fr;
+    }
+  }
+
   /* Leaderboard List */
   .leaderboard-list {
     display: flex;
@@ -1337,6 +1372,7 @@
     #odds-panel,
     .skip-link,
     .card-actions,
+    .manual-add-details,
     .command-controls,
     .weight-toggle,
     .winner-actions
