@@ -620,29 +620,31 @@ function renderCategory(categoryId) {
   }
   rollLink.href = rollUrl.toString();
 
-  // Keep OBS-only Roulette URL synced with direct data snapshot and chat message config in query string
+  // Keep OBS-only Roulette URL synced (short Cloud Room URL when active, or static snapshot + optional chat config)
   const obsUrl = new URL('./roulette.html', window.location.href);
   obsUrl.searchParams.set('overlay', '1');
   obsUrl.searchParams.set('bg', 'transparent');
   obsUrl.searchParams.set('category', categoryId);
-  obsUrl.searchParams.set('weighted', weighted ? '1' : '0');
   if (state.channel) {
     obsUrl.searchParams.set('channel', state.channel);
-    const knownRoomId = chatAnnouncer.broadcasterIds.get(state.channel);
-    if (knownRoomId) obsUrl.searchParams.set('roomId', knownRoomId);
-  }
-  const encodedChatCfg = encodeChatMessagesUrlParam(state.chatMessages);
-  if (encodedChatCfg) {
-    obsUrl.searchParams.set('cm', encodedChatCfg);
-  }
-  if (isCommand) {
-    if (state.commandTrigger) obsUrl.searchParams.set('cmd', state.commandTrigger);
-    if (state.commandMinWatchMinutes > 0) {
-      obsUrl.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
-    }
   }
   const usesCloudObs = applyCloudParamsToObsUrl(obsUrl);
   if (!usesCloudObs) {
+    obsUrl.searchParams.set('weighted', weighted ? '1' : '0');
+    if (state.channel) {
+      const knownRoomId = chatAnnouncer.broadcasterIds.get(state.channel);
+      if (knownRoomId) obsUrl.searchParams.set('roomId', knownRoomId);
+    }
+    const encodedChatCfg = encodeChatMessagesUrlParam(state.chatMessages);
+    if (encodedChatCfg) {
+      obsUrl.searchParams.set('cm', encodedChatCfg);
+    }
+    if (isCommand) {
+      if (state.commandTrigger) obsUrl.searchParams.set('cmd', state.commandTrigger);
+      if (state.commandMinWatchMinutes > 0) {
+        obsUrl.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
+      }
+    }
     const encodedSnapshot = isCommand
       ? encodeUrlSnapshotFromParticipants(eligibleParticipants)
       : encodeUrlSnapshotEntries(state.categories[categoryId]);
@@ -1687,8 +1689,6 @@ function updateObsGeneratedUrl() {
   const cleanChannel = normalizeChannelName(els.obsChannelInput.value || state.channel);
   if (cleanChannel) {
     url.searchParams.set('channel', cleanChannel);
-    const knownRoomId = chatAnnouncer.broadcasterIds.get(cleanChannel);
-    if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
   }
 
   const applyModalUrlOutput = (targetUrl) => {
@@ -1699,26 +1699,30 @@ function updateObsGeneratedUrl() {
   if (isRoulette) {
     const cat = els.obsCategorySelect.value;
     url.searchParams.set('category', cat);
-    url.searchParams.set('weighted', els.obsWeightSelect.value);
-    const encodedChatCfg = encodeChatMessagesUrlParam(state.chatMessages);
-    if (encodedChatCfg) {
-      url.searchParams.set('cm', encodedChatCfg);
-    }
-    if (cat === 'command') {
-      if (state.commandTrigger) url.searchParams.set('cmd', state.commandTrigger);
-      if (state.commandMinWatchMinutes > 0) {
-        url.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
-      }
-    }
+    const usesCloudObs = applyCloudParamsToObsUrl(url);
     const snapshotParticipants =
-      cat === 'command' && els.obsSnapshotCheckbox.checked
+      !usesCloudObs && cat === 'command' && els.obsSnapshotCheckbox.checked
         ? getCommandParticipants(state, {
             weighted: els.obsWeightSelect.value === '1',
             includeIneligible: false,
           })
         : null;
-    const usesCloudObs = applyCloudParamsToObsUrl(url);
     if (!usesCloudObs) {
+      if (cleanChannel) {
+        const knownRoomId = chatAnnouncer.broadcasterIds.get(cleanChannel);
+        if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
+      }
+      url.searchParams.set('weighted', els.obsWeightSelect.value);
+      const encodedChatCfg = encodeChatMessagesUrlParam(state.chatMessages);
+      if (encodedChatCfg) {
+        url.searchParams.set('cm', encodedChatCfg);
+      }
+      if (cat === 'command') {
+        if (state.commandTrigger) url.searchParams.set('cmd', state.commandTrigger);
+        if (state.commandMinWatchMinutes > 0) {
+          url.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
+        }
+      }
       if (els.obsSnapshotCheckbox.checked) {
         const encoded =
           cat === 'command'
@@ -1749,6 +1753,10 @@ function updateObsGeneratedUrl() {
       });
     }
   } else {
+    if (cleanChannel) {
+      const knownRoomId = chatAnnouncer.broadcasterIds.get(cleanChannel);
+      if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
+    }
     const checked = [...document.querySelectorAll('.obs-cat-check:checked')].map((el) => el.value);
     if (checked.length > 0 && checked.length < CATEGORY_IDS.length) {
       url.searchParams.set('categories', checked.join(','));

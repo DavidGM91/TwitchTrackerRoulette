@@ -203,12 +203,10 @@ const cloudSync = isCloudReader
       },
       onSyncState: (snapshot) => {
         applyCloudSnapshotToState(state, snapshot);
-        if (urlOptions.weighted === null) {
-          weighted =
-            activeCategory === 'command'
-              ? state.weighted?.command === true
-              : state.weighted?.[activeCategory] !== false;
-        }
+        weighted =
+          activeCategory === 'command'
+            ? state.weighted?.command === true
+            : state.weighted?.[activeCategory] !== false;
         applyTheme(state.theme);
         if (urlOptions.sound === null) {
           sfx.setEnabled(state.sound !== false);
@@ -314,10 +312,23 @@ function updateOverlayCopyUrl() {
   url.searchParams.set('overlay', '1');
   url.searchParams.set('bg', 'transparent');
   url.searchParams.set('category', activeCategory);
-  url.searchParams.set('weighted', weighted ? '1' : '0');
   const ch = normalizeChannelName(urlOptions.channel || state.channel);
   if (ch) {
     url.searchParams.set('channel', ch);
+  }
+  if (isCloudReader) {
+    if (!sfx.enabled) url.searchParams.set('sound', '0');
+    url.searchParams.set('room', urlOptions.cloudRoom);
+    url.searchParams.set('k', urlOptions.cloudKey);
+    const workerUrl = normalizeWorkerUrl(urlOptions.cloudWorkerUrl);
+    if (workerUrl && workerUrl !== DEFAULT_CLOUD_WORKER_URL) {
+      url.searchParams.set('w', workerUrl);
+    }
+    els.overlayUrlHidden.textContent = url.toString();
+    return;
+  }
+  url.searchParams.set('weighted', weighted ? '1' : '0');
+  if (ch) {
     const knownRoomId = chatAnnouncer.broadcasterIds.get(ch);
     if (knownRoomId) url.searchParams.set('roomId', knownRoomId);
   }
@@ -335,16 +346,6 @@ function updateOverlayCopyUrl() {
   }
   if (!sfx.enabled) url.searchParams.set('sound', '0');
   if (removeWinnerAfterRoll) url.searchParams.set('removeWinner', '1');
-  if (isCloudReader) {
-    url.searchParams.set('room', urlOptions.cloudRoom);
-    url.searchParams.set('k', urlOptions.cloudKey);
-    const workerUrl = normalizeWorkerUrl(urlOptions.cloudWorkerUrl);
-    if (workerUrl && workerUrl !== DEFAULT_CLOUD_WORKER_URL) {
-      url.searchParams.set('w', workerUrl);
-    }
-    els.overlayUrlHidden.textContent = url.toString();
-    return;
-  }
   const encoded =
     snapshotEntries !== null
       ? encodeUrlSnapshotEntries(snapshotEntries)
