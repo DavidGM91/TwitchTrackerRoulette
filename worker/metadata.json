@@ -1,0 +1,39 @@
+{
+  "main_module": "index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "bindings": [
+    {
+      "type": "durable_object_namespace",
+      "name": "ROOMS_DO",
+      "class_name": "RoomSessionDO"
+    },
+    {
+      "type": "plain_text",
+      "name": "ALLOWED_ORIGIN",
+      "text": "https://davidgm91.github.io"
+    },
+    {
+      "type": "plain_text",
+      "name": "ALLOW_LOCAL_ORIGIN",
+      "text": "1"
+    }
+  ],
+  "migrations": {
+    "new_tag": "v1",
+    "new_sqlite_classes": ["RoomSessionDO"]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.05
+    }
+  }
+}

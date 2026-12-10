@@ -1,4 +1,11 @@
 import {
+  CloudSyncClient,
+  DEFAULT_CLOUD_WORKER_URL,
+  applyCloudDeltasToState,
+  applyCloudSnapshotToState,
+  normalizeWorkerUrl,
+} from './cloud-sync.js';
+import {
   CATEGORY_META,
   TrackerCookieStore,
   applyTrackedAmount,
@@ -42,9 +49,12 @@ let removeWinnerAfterRoll = urlOptions.removeWinner;
 let lastWinner = null;
 let snapshotEntries = null;
 let overlayCopyUrlVersion = 0;
+let activeSpinId = '';
+let pendingCloudRefresh = false;
+const isCloudReader = Boolean(urlOptions.cloudRoom && urlOptions.cloudKey);
 
-// Optional ?data=... snapshot import (for cross-browser OBS URL transfer)
-if (urlOptions.dataSnapshot) {
+// Optional ?data=... snapshot import (for cross-browser OBS URL transfer when not using Cloud Sync)
+if (!isCloudReader && urlOptions.dataSnapshot) {
   try {
     snapshotEntries = await decodeUrlSnapshotEntriesAsync(urlOptions.dataSnapshot);
   } catch {
@@ -162,6 +172,81 @@ function getEffectiveChatMessagesConfig() {
   return urlChatMessagesOverride || state.chatMessages;
 }
 
+function emitSpinChatNotice(messageId, categoryTitle, vars) {
+  const activeChannel = normalizeChannelName(urlOptions.channel || state.channel);
+  chatAnnouncer.reloadAuth();
+  if (activeChannel && chatAnnouncer.isSignedIn()) {
+    chatAnnouncer.enqueueOptional({
+      channel: activeChannel,
+      messageId,
+      chatMessagesConfig: getEffectiveChatMessagesConfig(),
+      vars,
+    });
+    return;
+  }
+  if (isCloudReader && cloudSync?.isConnected) {
+    cloudSync.announceRoll({
+      messageId,
+      category: categoryTitle,
+      vars,
+      spinId: activeSpinId,
+    });
+  }
+}
+
+const cloudSync = isCloudReader
+  ? new CloudSyncClient({
+      onStatus: ({ state: nextState, message }) => {
+        if (nextState === 'revoked' || nextState === 'error') {
+          announcePolite(els.srAnnouncer, message);
+        }
+      },
+      onSyncState: (snapshot) => {
+        applyCloudSnapshotToState(state, snapshot);
+        if (urlOptions.weighted === null) {
+          weighted =
+            activeCategory === 'command'
+              ? state.weighted?.command === true
+              : state.weighted?.[activeCategory] !== false;
+        }
+        applyTheme(state.theme);
+        if (urlOptions.sound === null) {
+          sfx.setEnabled(state.sound !== false);
+        }
+        if (wheel.spinning) {
+          pendingCloudRefresh = true;
+        } else {
+          refreshUI();
+        }
+      },
+      onDeltas: ({ ops }) => {
+        if (applyCloudDeltasToState(state, ops)) {
+          if (wheel.spinning) {
+            pendingCloudRefresh = true;
+          } else {
+            refreshUI();
+          }
+        }
+      },
+      onSettings: (settings) => {
+        applyCloudSnapshotToState(state, { settings });
+        weighted =
+          activeCategory === 'command'
+            ? state.weighted?.command === true
+            : state.weighted?.[activeCategory] !== false;
+        applyTheme(state.theme);
+        if (urlOptions.sound === null) {
+          sfx.setEnabled(state.sound !== false);
+        }
+        if (wheel.spinning) {
+          pendingCloudRefresh = true;
+        } else {
+          refreshUI();
+        }
+      },
+    })
+  : null;
+
 const wheel = new RouletteWheelController({
   canvas: els.canvas,
   pointerEl: els.wheelPointer,
@@ -172,32 +257,27 @@ const wheel = new RouletteWheelController({
     showWinner(winner, probability);
     updateRollButtonState();
 
-    const activeChannel = normalizeChannelName(urlOptions.channel || state.channel);
-    chatAnnouncer.reloadAuth();
-    if (activeChannel && chatAnnouncer.isSignedIn()) {
-      const { cmdName, minWatch, categoryTitle, modeLabel } = getRollTemplateContext();
-      const amountVal =
-        activeCategory === 'command' ? (winner.watchSeconds ?? winner.amount) : winner.amount;
-      const chanceText = `${(probability * 100).toFixed(probability * 100 >= 10 ? 1 : 2)}%`;
-      chatAnnouncer.enqueueOptional({
-        channel: activeChannel,
-        messageId: 'spinWinner',
-        chatMessagesConfig: getEffectiveChatMessagesConfig(),
-        vars: {
-          category: categoryTitle,
-          winner: winner.displayName,
-          user: winner.displayName,
-          amount: formatCategoryAmount(activeCategory, amountVal),
-          chance: chanceText,
-          mode: modeLabel,
-          command: cmdName,
-          min_watch: minWatch,
-        },
-      });
-    }
+    const { cmdName, minWatch, categoryTitle, modeLabel } = getRollTemplateContext();
+    const amountVal =
+      activeCategory === 'command' ? (winner.watchSeconds ?? winner.amount) : winner.amount;
+    const chanceText = `${(probability * 100).toFixed(probability * 100 >= 10 ? 1 : 2)}%`;
+    emitSpinChatNotice('spinWinner', categoryTitle, {
+      category: categoryTitle,
+      winner: winner.displayName,
+      user: winner.displayName,
+      amount: formatCategoryAmount(activeCategory, amountVal),
+      chance: chanceText,
+      mode: modeLabel,
+      command: cmdName,
+      min_watch: minWatch,
+    });
 
-    if (removeWinnerAfterRoll && !snapshotEntries) {
+    if (removeWinnerAfterRoll && !snapshotEntries && !isCloudReader) {
       removeParticipantFromState(winner.login);
+    }
+    if (pendingCloudRefresh) {
+      pendingCloudRefresh = false;
+      refreshUI();
     }
   },
 });
@@ -255,6 +335,16 @@ function updateOverlayCopyUrl() {
   }
   if (!sfx.enabled) url.searchParams.set('sound', '0');
   if (removeWinnerAfterRoll) url.searchParams.set('removeWinner', '1');
+  if (isCloudReader) {
+    url.searchParams.set('room', urlOptions.cloudRoom);
+    url.searchParams.set('k', urlOptions.cloudKey);
+    const workerUrl = normalizeWorkerUrl(urlOptions.cloudWorkerUrl);
+    if (workerUrl && workerUrl !== DEFAULT_CLOUD_WORKER_URL) {
+      url.searchParams.set('w', workerUrl);
+    }
+    els.overlayUrlHidden.textContent = url.toString();
+    return;
+  }
   const encoded =
     snapshotEntries !== null
       ? encodeUrlSnapshotEntries(snapshotEntries)
@@ -425,9 +515,11 @@ function refreshUI() {
   }
 
   if (els.oddsNote) {
-    els.oddsNote.textContent = snapshotEntries
-      ? 'Loaded from URL snapshot.'
-      : `Synced via cookies (${modeText.toLowerCase()}).`;
+    els.oddsNote.textContent = isCloudReader
+      ? `Synced live via Cloud Room (${modeText.toLowerCase()}).`
+      : snapshotEntries
+        ? 'Loaded from URL snapshot.'
+        : `Synced via cookies (${modeText.toLowerCase()}).`;
   }
 
   wheel.setData(participants, { weighted });
@@ -450,24 +542,16 @@ function triggerRoll() {
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const started = wheel.spin({ reducedMotion });
   if (started) {
+    activeSpinId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
     updateRollButtonState();
-    const activeChannel = normalizeChannelName(urlOptions.channel || state.channel);
-    chatAnnouncer.reloadAuth();
-    if (activeChannel && chatAnnouncer.isSignedIn()) {
-      const { cmdName, minWatch, categoryTitle, modeLabel } = getRollTemplateContext();
-      chatAnnouncer.enqueueOptional({
-        channel: activeChannel,
-        messageId: 'spinStart',
-        chatMessagesConfig: getEffectiveChatMessagesConfig(),
-        vars: {
-          category: categoryTitle,
-          count: participants.length,
-          mode: modeLabel,
-          command: cmdName,
-          min_watch: minWatch,
-        },
-      });
-    }
+    const { cmdName, minWatch, categoryTitle, modeLabel } = getRollTemplateContext();
+    emitSpinChatNotice('spinStart', categoryTitle, {
+      category: categoryTitle,
+      count: participants.length,
+      mode: modeLabel,
+      command: cmdName,
+      min_watch: minWatch,
+    });
   }
 }
 
@@ -537,34 +621,36 @@ els.soundToggleBtn.addEventListener('click', () => {
   updateOverlayCopyUrl();
 });
 
-// Live sync via BroadcastChannel & cookie polling (important for OBS Browser Source)
-store.channel?.addEventListener('message', (event) => {
-  const msg = event.data;
-  if (msg?.type === 'state-update' && msg.state && !snapshotEntries) {
-    state = msg.state;
-    applyTheme(state.theme);
-    if (!wheel.spinning) {
-      refreshUI();
-    }
-  }
-});
-
-setInterval(() => {
-  if (wheel.spinning || snapshotEntries) return;
-  if (store.hasExternalChange()) {
-    void store.loadAsync().then((loaded) => {
-      if (wheel.spinning || snapshotEntries) return;
-      state = loaded;
+// Live sync via BroadcastChannel & cookie polling (when not driven by Cloud Sync)
+if (!isCloudReader) {
+  store.channel?.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (msg?.type === 'state-update' && msg.state && !snapshotEntries) {
+      state = msg.state;
       applyTheme(state.theme);
-      refreshUI();
-    });
-  }
-}, 1200);
+      if (!wheel.spinning) {
+        refreshUI();
+      }
+    }
+  });
 
-// Standalone OBS Browser Source fallback: if ?overlay=1&channel=... and no tracker tab replies,
+  setInterval(() => {
+    if (wheel.spinning || snapshotEntries) return;
+    if (store.hasExternalChange()) {
+      void store.loadAsync().then((loaded) => {
+        if (wheel.spinning || snapshotEntries) return;
+        state = loaded;
+        applyTheme(state.theme);
+        refreshUI();
+      });
+    }
+  }, 1200);
+}
+
+// Standalone OBS Browser Source fallback: if ?overlay=1&channel=... and neither Cloud Sync nor tracker tab replies,
 // connect directly to Twitch IRC in this overlay so it updates live on stream.
 const standaloneChannel = normalizeChannelName(urlOptions.channel || state.channel);
-if (urlOptions.overlay && standaloneChannel && !snapshotEntries) {
+if (urlOptions.overlay && standaloneChannel && !snapshotEntries && !isCloudReader) {
   let trackerPresent = false;
   const onHeartbeat = (event) => {
     if (event.data?.type === 'tracker-alive') {
@@ -634,3 +720,18 @@ if (urlOptions.overlay && standaloneChannel && !snapshotEntries) {
 }
 
 refreshUI();
+
+if (isCloudReader && cloudSync) {
+  const workerUrl = normalizeWorkerUrl(urlOptions.cloudWorkerUrl) || DEFAULT_CLOUD_WORKER_URL;
+  cloudSync.connect({
+    workerUrl,
+    roomId: urlOptions.cloudRoom,
+    key: urlOptions.cloudKey,
+    role: 'reader',
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void cloudSync.syncNow();
+    }
+  });
+}

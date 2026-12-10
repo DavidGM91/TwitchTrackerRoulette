@@ -1,3 +1,17 @@
+import {
+  CloudSyncClient,
+  DEFAULT_CLOUD_WORKER_URL,
+  SessionKeepAlive,
+  applyCloudDeltasToState,
+  applyCloudSnapshotToState,
+  buildRoomSettingsPayload,
+  createCloudRoom,
+  importCloudRoomState,
+  loadStoredCloudRoom,
+  normalizeWorkerUrl,
+  rotateCloudRoomReadKey,
+  saveStoredCloudRoom,
+} from './cloud-sync.js';
 import { decodeCompactPayloadAsync, encodeCompactPayload, encodeCompactPayloadAsync } from './compression.js';
 import {
   CATEGORY_IDS,
@@ -101,6 +115,14 @@ const els = {
   twitchTestMsgBtn: document.getElementById('twitch-test-msg-btn'),
   obsIncludeAuthCheckbox: document.getElementById('obs-include-auth-checkbox'),
   chatAuthStatus: document.getElementById('chat-auth-status'),
+  cloudSyncPill: document.getElementById('cloud-sync-pill'),
+  cloudConnectBtn: document.getElementById('cloud-connect-btn'),
+  cloudSyncImportBtn: document.getElementById('cloud-sync-import-btn'),
+  cloudRotateKeyBtn: document.getElementById('cloud-rotate-key-btn'),
+  cloudDisconnectBtn: document.getElementById('cloud-disconnect-btn'),
+  cloudSyncStatus: document.getElementById('cloud-sync-status'),
+  cloudWorkerUrlInput: document.getElementById('cloud-worker-url-input'),
+  cloudKeepaliveStatus: document.getElementById('cloud-keepalive-status'),
   chatMessagesList: document.getElementById('chat-messages-list'),
   enableAllMsgsBtn: document.getElementById('enable-all-msgs-btn'),
   disableAllMsgsBtn: document.getElementById('disable-all-msgs-btn'),
@@ -127,6 +149,11 @@ const els = {
 
 const feedItems = [];
 const announcedCommandUsers = new Set();
+const keepAlive = new SessionKeepAlive();
+let cloudRoom = loadStoredCloudRoom();
+let cloudPresence = { readers: 0, writers: 0 };
+let cloudSyncStatusState = cloudRoom ? 'connecting' : 'disconnected';
+let cloudSyncStatusText = cloudRoom ? 'Connecting to Cloud Room…' : 'Local-Only (Browser Storage)';
 let saveTimer = null;
 let pendingResetTarget = null;
 let copyFormat = 'amounts';
@@ -150,6 +177,119 @@ syncAnnouncedCommandUsersFromState();
 function creditViewerTime(login, displayName, seconds) {
   if (!login || seconds <= 0 || isUserIgnored(login)) return;
   applyTrackedAmount(state, { category: 'viewtime', login, displayName, amount: seconds });
+  cloudSync.enqueueDelta(
+    { category: 'viewtime', login, displayName, mode: 'add', amount: seconds },
+    null,
+    { immediate: false },
+  );
+}
+
+const cloudSync = new CloudSyncClient({
+  onStatus: ({ state: nextState, message }) => {
+    cloudSyncStatusState = nextState;
+    cloudSyncStatusText = message;
+    renderCloudSyncUI();
+    updateKeepAliveState();
+  },
+  onPresence: (presence) => {
+    cloudPresence = presence || { readers: 0, writers: 0 };
+    renderCloudSyncUI();
+  },
+  onSyncState: (snapshot) => {
+    // Only pull from server if local categories are empty or server has data
+    const hasServerEntries = CATEGORY_IDS.some((c) => Object.keys(snapshot?.categories?.[c] || {}).length > 0);
+    const hasLocalEntries = CATEGORY_IDS.some((c) => Object.keys(state.categories?.[c] || {}).length > 0);
+    if (hasServerEntries || !hasLocalEntries) {
+      applyCloudSnapshotToState(state, snapshot);
+      syncAnnouncedCommandUsersFromState();
+      applyTheme(state.theme);
+      renderControlState();
+      scheduleSave({ immediate: false });
+    }
+  },
+  onDeltas: ({ ops }) => {
+    if (applyCloudDeltasToState(state, ops)) {
+      syncAnnouncedCommandUsersFromState();
+      renderAllCategories();
+      scheduleSave({ immediate: false });
+    }
+  },
+  onSettings: (settings) => {
+    applyCloudSnapshotToState(state, { settings });
+    applyTheme(state.theme);
+    renderControlState();
+    scheduleSave({ immediate: false });
+  },
+  onChatAnnounce: ({ messageId, vars }) => {
+    if (messageId !== 'spinStart' && messageId !== 'spinWinner') return;
+    chatAnnouncer.reloadAuth();
+    if (!state.channel || !chatAnnouncer.isSignedIn()) return;
+    chatAnnouncer.enqueueOptional({
+      channel: state.channel,
+      messageId,
+      chatMessagesConfig: state.chatMessages,
+      vars: vars || {},
+    });
+  },
+});
+
+function updateKeepAliveState() {
+  const ircState = els.connectionStatus?.dataset?.state || '';
+  const ircActive = ircState === 'connected' || ircState === 'connecting' || ircState === 'reconnecting';
+  const active = ircActive || Boolean(cloudRoom && cloudSync.isConfigured);
+  keepAlive.setActive(active);
+  if (els.cloudKeepaliveStatus) {
+    els.cloudKeepaliveStatus.textContent = active
+      ? 'Anti-sleep Web Lock active while tracking/syncing. For best background reliability, exempt this site in Chrome/Edge Memory Saver.'
+      : 'Idle (anti-sleep Web Lock activates automatically while connected to Twitch or Cloud Sync).';
+  }
+}
+
+function pushCloudSettings() {
+  if (cloudRoom && cloudSync.isConfigured) {
+    cloudSync.sendSettings(buildRoomSettingsPayload(state));
+  }
+}
+
+function applyCloudParamsToObsUrl(url) {
+  if (!cloudRoom) return false;
+  url.searchParams.set('room', cloudRoom.roomId);
+  url.searchParams.set('k', cloudRoom.readKey);
+  if (cloudRoom.workerUrl && cloudRoom.workerUrl !== DEFAULT_CLOUD_WORKER_URL) {
+    url.searchParams.set('w', cloudRoom.workerUrl);
+  }
+  return true;
+}
+
+function renderCloudSyncUI() {
+  const enabled = Boolean(cloudRoom);
+  if (els.cloudWorkerUrlInput && !els.cloudWorkerUrlInput.value) {
+    els.cloudWorkerUrlInput.value = cloudRoom?.workerUrl || DEFAULT_CLOUD_WORKER_URL;
+  }
+  if (els.cloudSyncPill) {
+    if (!enabled) {
+      els.cloudSyncPill.textContent = 'Local-Only';
+      els.cloudSyncPill.dataset.state = 'disconnected';
+    } else if (cloudSyncStatusState === 'connected') {
+      const obsLabel = cloudPresence.readers === 1 ? '1 OBS' : `${cloudPresence.readers} OBS`;
+      els.cloudSyncPill.textContent = cloudPresence.readers > 0 ? `Synced · ${obsLabel}` : 'Cloud Synced';
+      els.cloudSyncPill.dataset.state = 'connected';
+    } else {
+      els.cloudSyncPill.textContent = cloudSyncStatusState === 'error' ? 'Sync Error' : 'Connecting…';
+      els.cloudSyncPill.dataset.state = cloudSyncStatusState === 'error' ? 'error' : 'reconnecting';
+    }
+  }
+  if (els.cloudConnectBtn) {
+    els.cloudConnectBtn.textContent = enabled ? 'Reconnect Sync' : 'Enable Cloud OBS Sync';
+  }
+  if (els.cloudSyncImportBtn) els.cloudSyncImportBtn.hidden = !enabled;
+  if (els.cloudRotateKeyBtn) els.cloudRotateKeyBtn.hidden = !enabled;
+  if (els.cloudDisconnectBtn) els.cloudDisconnectBtn.hidden = !enabled;
+  if (els.cloudSyncStatus) {
+    els.cloudSyncStatus.textContent = enabled
+      ? `${cloudSyncStatusText} (Room ${cloudRoom.roomId.slice(0, 8)}… · ${cloudPresence.readers} OBS ${cloudPresence.readers === 1 ? 'viewer' : 'viewers'})`
+      : 'Cloud Sync is off (using local cookies/storage + snapshot OBS URLs).';
+  }
 }
 
 const viewerTracker = new ViewerTimeTracker({
@@ -328,6 +468,17 @@ function handleTrackedEvent(evt, { simulated = false } = {}) {
   }
 
   applyTrackedAmount(state, evt);
+  cloudSync.enqueueDelta(
+    {
+      category: evt.category,
+      login: evt.login,
+      displayName: evt.displayName,
+      mode: 'add',
+      amount: evt.amount,
+    },
+    { category: evt.category, displayName: evt.displayName, detail: evt.detail },
+    { immediate: evt.category !== 'chat' && evt.category !== 'viewtime' },
+  );
 
   pushFeedItem(evt, { simulated });
   if (!evt.isAnonymous && !simulated) {
@@ -490,33 +641,38 @@ function renderCategory(categoryId) {
       obsUrl.searchParams.set('minWatch', String(state.commandMinWatchMinutes));
     }
   }
-  const encodedSnapshot = isCommand
-    ? encodeUrlSnapshotFromParticipants(eligibleParticipants)
-    : encodeUrlSnapshotEntries(state.categories[categoryId]);
-  if (encodedSnapshot) {
-    obsUrl.searchParams.set('data', encodedSnapshot);
+  const usesCloudObs = applyCloudParamsToObsUrl(obsUrl);
+  if (!usesCloudObs) {
+    const encodedSnapshot = isCommand
+      ? encodeUrlSnapshotFromParticipants(eligibleParticipants)
+      : encodeUrlSnapshotEntries(state.categories[categoryId]);
+    if (encodedSnapshot) {
+      obsUrl.searchParams.set('data', encodedSnapshot);
+    }
+    attachObsAuthHashIfEnabled(obsUrl);
   }
-  attachObsAuthHashIfEnabled(obsUrl);
   const obsUrlStr = obsUrl.toString();
   if (obsRollLink) obsRollLink.href = obsUrlStr;
   if (copyObsUrlEl) copyObsUrlEl.textContent = obsUrlStr;
 
   const urlToken = (categoryObsUrlVersions[categoryId] = (categoryObsUrlVersions[categoryId] || 0) + 1);
-  void Promise.all([
-    encodeChatMessagesUrlParamAsync(state.chatMessages),
-    isCommand
-      ? encodeUrlSnapshotFromParticipantsAsync(eligibleParticipants)
-      : encodeUrlSnapshotEntriesAsync(state.categories[categoryId]),
-  ]).then(([gzChatCfg, gzSnapshot]) => {
-    if (urlToken !== categoryObsUrlVersions[categoryId]) return;
-    if (gzChatCfg) obsUrl.searchParams.set('cm', gzChatCfg);
-    if (gzSnapshot) obsUrl.searchParams.set('data', gzSnapshot);
-    const gzStr = obsUrl.toString();
-    if (gzStr !== obsUrlStr) {
-      if (obsRollLink) obsRollLink.href = gzStr;
-      if (copyObsUrlEl) copyObsUrlEl.textContent = gzStr;
-    }
-  });
+  if (!usesCloudObs) {
+    void Promise.all([
+      encodeChatMessagesUrlParamAsync(state.chatMessages),
+      isCommand
+        ? encodeUrlSnapshotFromParticipantsAsync(eligibleParticipants)
+        : encodeUrlSnapshotEntriesAsync(state.categories[categoryId]),
+    ]).then(([gzChatCfg, gzSnapshot]) => {
+      if (urlToken !== categoryObsUrlVersions[categoryId]) return;
+      if (gzChatCfg) obsUrl.searchParams.set('cm', gzChatCfg);
+      if (gzSnapshot) obsUrl.searchParams.set('data', gzSnapshot);
+      const gzStr = obsUrl.toString();
+      if (gzStr !== obsUrlStr) {
+        if (obsRollLink) obsRollLink.href = gzStr;
+        if (copyObsUrlEl) copyObsUrlEl.textContent = gzStr;
+      }
+    });
+  }
 
   // Keep hidden copy source synced
   copySourceEl.textContent = formatCategoryClipboardList(
@@ -610,6 +766,11 @@ function renderCategory(categoryId) {
           chatAnnouncer.clearCooldowns(`already:${entry.login}`);
           chatAnnouncer.clearCooldowns(`below:${entry.login}`);
         }
+        cloudSync.enqueueDelta(
+          { category: categoryId, login: entry.login, mode: 'remove' },
+          null,
+          { immediate: true },
+        );
         renderCategory(categoryId);
         scheduleSave({ immediate: true });
         announcePolite(els.srAnnouncer, `Removed ${entry.displayName} from ${meta.label}.`);
@@ -745,7 +906,9 @@ function renderControlState() {
   renderAllCategories();
   renderEventFeed();
   renderChatAnnouncementsUI();
+  renderCloudSyncUI();
   updateObsGeneratedUrl();
+  updateKeepAliveState();
 }
 
 // Twitch IRC Client wiring
@@ -766,6 +929,7 @@ const irc = new TwitchIrcClient({
     } else if (connState === 'disconnected' || connState === 'error') {
       stopViewTimeTicker({ flush: true });
     }
+    updateKeepAliveState();
 
     if (els.overlayHud) {
       els.overlayHud.hidden = !urlOptions.overlay;
@@ -826,6 +990,7 @@ els.channelForm.addEventListener('submit', (event) => {
     updateObsGeneratedUrl();
   }
   scheduleSave({ immediate: true });
+  pushCloudSettings();
   renderAllCategories();
   stopViewTimeTicker({ flush: true });
   irc.connect(clean);
@@ -847,6 +1012,7 @@ for (const catId of CATEGORY_IDS) {
       state.weighted[catId] = event.target.value === 'weighted';
       renderCategory(catId);
       scheduleSave({ immediate: true });
+      pushCloudSettings();
       updateObsGeneratedUrl();
     });
   }
@@ -893,10 +1059,24 @@ for (const form of document.querySelectorAll('.manual-add-form')) {
             displayName,
             amount: mins * 60,
           });
+          cloudSync.enqueueDelta(
+            { category: 'viewtime', login, displayName, mode: 'add', amount: mins * 60 },
+            null,
+            { immediate: true },
+          );
           renderCategory('viewtime');
         }
       }
       applyTrackedAmount(state, { category: 'command', login, displayName, amount: 1 });
+      cloudSync.enqueueDelta(
+        { category: 'command', login, displayName, mode: 'set', amount: 1 },
+        {
+          category: 'command',
+          displayName,
+          detail: `Added manually to ${state.commandTrigger || '!join'}`,
+        },
+        { immediate: true },
+      );
       const watchSec = state.categories.viewtime[login]?.amount || 0;
       const minWatch = Math.max(0, Number(state.commandMinWatchMinutes) || 0);
       const eligible = watchSec >= minWatch * 60;
@@ -941,6 +1121,11 @@ for (const form of document.querySelectorAll('.manual-add-form')) {
       amount: amountToStore,
     });
     const detail = `Added ${formatCategoryAmount(catId, amountToStore)} manually`;
+    cloudSync.enqueueDelta(
+      { category: catId, login, displayName, mode: 'add', amount: amountToStore },
+      { category: catId, displayName, detail },
+      { immediate: true },
+    );
     pushFeedItem({ category: catId, displayName, detail }, { manual: true });
     renderCategory(catId);
     if (catId === 'viewtime') {
@@ -1016,6 +1201,7 @@ els.resetDialog.addEventListener('close', () => {
     return;
   }
 
+  const resetTarget = pendingResetTarget;
   if (pendingResetTarget === 'all') {
     state.categories = { subs: {}, bits: {}, chat: {}, viewtime: {}, command: {} };
     announcedCommandUsers.clear();
@@ -1035,6 +1221,9 @@ els.resetDialog.addEventListener('close', () => {
     announcePolite(els.srAnnouncer, `${label} has been reset.`);
   }
 
+  if (cloudRoom && cloudSync.isConfigured) {
+    cloudSync.sendReset(resetTarget);
+  }
   pendingResetTarget = null;
   renderAllCategories();
   flushSave();
@@ -1047,12 +1236,14 @@ els.themeToggleBtn.addEventListener('click', () => {
   applyTheme(state.theme);
   els.themeToggleBtn.textContent = THEME_LABELS[state.theme];
   scheduleSave({ immediate: true });
+  pushCloudSettings();
 });
 
 // Options & copy format
 els.includeAnonCheckbox.addEventListener('change', (event) => {
   state.includeAnonymous = event.target.checked;
   scheduleSave({ immediate: true });
+  pushCloudSettings();
 });
 
 els.copyFormatSelect.addEventListener('change', (event) => {
@@ -1067,6 +1258,7 @@ els.saveIgnoredBtn.addEventListener('click', () => {
     .filter(Boolean);
   els.ignoredUsersInput.value = state.ignoredUsers.join(', ');
   scheduleSave({ immediate: true });
+  pushCloudSettings();
   announcePolite(els.srAnnouncer, 'Updated ignored usernames list.');
 });
 
@@ -1075,6 +1267,7 @@ els.commandEnabledCheckbox?.addEventListener('change', (event) => {
   state.commandEnabled = event.target.checked;
   renderCategory('command');
   scheduleSave({ immediate: true });
+  pushCloudSettings();
 });
 
 els.commandTriggerInput?.addEventListener('change', (event) => {
@@ -1086,6 +1279,7 @@ els.commandTriggerInput?.addEventListener('change', (event) => {
   chatAnnouncer.clearCooldowns('below:');
   renderCategory('command');
   scheduleSave({ immediate: true });
+  pushCloudSettings();
   updateObsGeneratedUrl();
 });
 
@@ -1095,6 +1289,7 @@ els.commandMinWatchInput?.addEventListener('input', (event) => {
   chatAnnouncer.clearCooldowns('below:');
   renderCategory('command');
   scheduleSave({ immediate: true });
+  pushCloudSettings();
   updateObsGeneratedUrl();
 });
 
@@ -1102,6 +1297,7 @@ els.commandHideIneligibleCheckbox?.addEventListener('change', (event) => {
   state.commandHideIneligible = event.target.checked;
   renderCategory('command');
   scheduleSave({ immediate: true });
+  pushCloudSettings();
 });
 
 // Twitch Sign-In (PKCE) & Optional Chat Message controls
@@ -1176,6 +1372,7 @@ els.chatMessagesList?.addEventListener('change', (event) => {
     renderAllCategories();
     updateObsGeneratedUrl();
     scheduleSave({ immediate: true });
+    pushCloudSettings();
     return;
   }
   const input = event.target.closest?.('input[data-msg-template]');
@@ -1186,6 +1383,7 @@ els.chatMessagesList?.addEventListener('change', (event) => {
     renderAllCategories();
     updateObsGeneratedUrl();
     scheduleSave({ immediate: true });
+    pushCloudSettings();
   }
 });
 
@@ -1198,6 +1396,7 @@ els.chatMessagesList?.addEventListener('click', (event) => {
   renderAllCategories();
   updateObsGeneratedUrl();
   scheduleSave({ immediate: true });
+  pushCloudSettings();
 });
 
 els.enableAllMsgsBtn?.addEventListener('click', () => {
@@ -1208,6 +1407,7 @@ els.enableAllMsgsBtn?.addEventListener('click', () => {
   renderAllCategories();
   updateObsGeneratedUrl();
   scheduleSave({ immediate: true });
+  pushCloudSettings();
 });
 
 els.disableAllMsgsBtn?.addEventListener('click', () => {
@@ -1216,6 +1416,92 @@ els.disableAllMsgsBtn?.addEventListener('click', () => {
   renderAllCategories();
   updateObsGeneratedUrl();
   scheduleSave({ immediate: true });
+  pushCloudSettings();
+});
+
+// Cloud Live OBS Sync controls
+els.cloudConnectBtn?.addEventListener('click', async () => {
+  const rawWorkerUrl = els.cloudWorkerUrlInput?.value?.trim() || DEFAULT_CLOUD_WORKER_URL;
+  const workerUrl = normalizeWorkerUrl(rawWorkerUrl);
+  if (!workerUrl) {
+    if (els.cloudSyncStatus) els.cloudSyncStatus.textContent = 'Enter a valid HTTPS Worker URL.';
+    return;
+  }
+  if (cloudRoom) {
+    cloudRoom = { ...cloudRoom, workerUrl };
+    saveStoredCloudRoom(cloudRoom);
+    cloudSync.connect({ workerUrl: cloudRoom.workerUrl, roomId: cloudRoom.roomId, key: cloudRoom.writeKey, role: 'writer' });
+    renderAllCategories();
+    updateObsGeneratedUrl();
+    updateKeepAliveState();
+    return;
+  }
+  try {
+    cloudSyncStatusState = 'connecting';
+    cloudSyncStatusText = 'Creating Cloudflare room…';
+    renderCloudSyncUI();
+    cloudRoom = await createCloudRoom({ workerUrl, state, importExisting: true });
+    saveStoredCloudRoom(cloudRoom);
+    cloudSync.connect({ workerUrl: cloudRoom.workerUrl, roomId: cloudRoom.roomId, key: cloudRoom.writeKey, role: 'writer' });
+    renderCloudSyncUI();
+    renderAllCategories();
+    updateObsGeneratedUrl();
+    updateKeepAliveState();
+  } catch (err) {
+    cloudSyncStatusState = 'error';
+    cloudSyncStatusText = err.message;
+    renderCloudSyncUI();
+  }
+});
+
+els.cloudSyncImportBtn?.addEventListener('click', async () => {
+  if (!cloudRoom) return;
+  try {
+    await importCloudRoomState({
+      workerUrl: cloudRoom.workerUrl,
+      roomId: cloudRoom.roomId,
+      writeKey: cloudRoom.writeKey,
+      state,
+    });
+    if (els.cloudSyncStatus) {
+      els.cloudSyncStatus.textContent = 'Pushed local entries & settings to Cloud Room.';
+    }
+  } catch (err) {
+    if (els.cloudSyncStatus) els.cloudSyncStatus.textContent = `Push failed: ${err.message}`;
+  }
+});
+
+els.cloudRotateKeyBtn?.addEventListener('click', async () => {
+  if (!cloudRoom) return;
+  try {
+    const newReadKey = await rotateCloudRoomReadKey({
+      workerUrl: cloudRoom.workerUrl,
+      roomId: cloudRoom.roomId,
+      writeKey: cloudRoom.writeKey,
+    });
+    cloudRoom = { ...cloudRoom, readKey: newReadKey };
+    saveStoredCloudRoom(cloudRoom);
+    renderAllCategories();
+    updateObsGeneratedUrl();
+    if (els.cloudSyncStatus) {
+      els.cloudSyncStatus.textContent = 'Rotated OBS key — re-copy your OBS Browser Source URL.';
+    }
+  } catch (err) {
+    if (els.cloudSyncStatus) els.cloudSyncStatus.textContent = `Rotate failed: ${err.message}`;
+  }
+});
+
+els.cloudDisconnectBtn?.addEventListener('click', () => {
+  cloudSync.disconnect();
+  cloudRoom = null;
+  cloudPresence = { readers: 0, writers: 0 };
+  saveStoredCloudRoom(null);
+  cloudSyncStatusState = 'disconnected';
+  cloudSyncStatusText = 'Local-Only (Browser Storage)';
+  renderCloudSyncUI();
+  renderAllCategories();
+  updateObsGeneratedUrl();
+  updateKeepAliveState();
 });
 
 // Offline simulator controls
@@ -1359,6 +1645,14 @@ els.importJsonInput.addEventListener('change', async (event) => {
     syncAnnouncedCommandUsersFromState();
     renderControlState();
     flushSave();
+    if (cloudRoom && cloudSync.isConfigured) {
+      void importCloudRoomState({
+        workerUrl: cloudRoom.workerUrl,
+        roomId: cloudRoom.roomId,
+        writeKey: cloudRoom.writeKey,
+        state,
+      }).catch(() => {});
+    }
     announcePolite(els.srAnnouncer, 'Imported tracker data into cookies.');
   } catch (err) {
     announcePolite(els.srAnnouncer, `Import failed: ${err.message}`);
@@ -1423,32 +1717,37 @@ function updateObsGeneratedUrl() {
             includeIneligible: false,
           })
         : null;
-    if (els.obsSnapshotCheckbox.checked) {
-      const encoded =
-        cat === 'command'
-          ? encodeUrlSnapshotFromParticipants(snapshotParticipants)
-          : encodeUrlSnapshotEntries(state.categories[cat]);
-      if (encoded) {
-        url.searchParams.set('data', encoded);
+    const usesCloudObs = applyCloudParamsToObsUrl(url);
+    if (!usesCloudObs) {
+      if (els.obsSnapshotCheckbox.checked) {
+        const encoded =
+          cat === 'command'
+            ? encodeUrlSnapshotFromParticipants(snapshotParticipants)
+            : encodeUrlSnapshotEntries(state.categories[cat]);
+        if (encoded) {
+          url.searchParams.set('data', encoded);
+        }
       }
+      attachObsAuthHashIfEnabled(url);
     }
-    attachObsAuthHashIfEnabled(url);
     applyModalUrlOutput(url);
 
     const token = ++obsModalUrlVersion;
-    void Promise.all([
-      encodeChatMessagesUrlParamAsync(state.chatMessages),
-      els.obsSnapshotCheckbox.checked
-        ? cat === 'command'
-          ? encodeUrlSnapshotFromParticipantsAsync(snapshotParticipants)
-          : encodeUrlSnapshotEntriesAsync(state.categories[cat])
-        : Promise.resolve(''),
-    ]).then(([gzChatCfg, gzData]) => {
-      if (token !== obsModalUrlVersion) return;
-      if (gzChatCfg) url.searchParams.set('cm', gzChatCfg);
-      if (gzData) url.searchParams.set('data', gzData);
-      applyModalUrlOutput(url);
-    });
+    if (!usesCloudObs) {
+      void Promise.all([
+        encodeChatMessagesUrlParamAsync(state.chatMessages),
+        els.obsSnapshotCheckbox.checked
+          ? cat === 'command'
+            ? encodeUrlSnapshotFromParticipantsAsync(snapshotParticipants)
+            : encodeUrlSnapshotEntriesAsync(state.categories[cat])
+          : Promise.resolve(''),
+      ]).then(([gzChatCfg, gzData]) => {
+        if (token !== obsModalUrlVersion) return;
+        if (gzChatCfg) url.searchParams.set('cm', gzChatCfg);
+        if (gzData) url.searchParams.set('data', gzData);
+        applyModalUrlOutput(url);
+      });
+    }
   } else {
     const checked = [...document.querySelectorAll('.obs-cat-check:checked')].map((el) => el.value);
     if (checked.length > 0 && checked.length < CATEGORY_IDS.length) {
@@ -1527,12 +1826,16 @@ store.channel?.addEventListener('message', (event) => {
 // Flush cookies before page unload/hide so no events are lost
 window.addEventListener('pagehide', () => {
   viewerTracker.tick();
+  cloudSync.flushNow();
   flushSave({ syncOnly: true });
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     viewerTracker.tick();
+    cloudSync.flushNow();
     flushSave({ syncOnly: true });
+  } else if (document.visibilityState === 'visible') {
+    void cloudSync.syncNow();
   }
 });
 
@@ -1542,6 +1845,14 @@ if (store.storageMode !== 'cookies' && !urlOptions.overlay) {
 }
 
 renderControlState();
+if (cloudRoom && !urlOptions.overlay) {
+  cloudSync.connect({
+    workerUrl: cloudRoom.workerUrl,
+    roomId: cloudRoom.roomId,
+    key: cloudRoom.writeKey,
+    role: 'writer',
+  });
+}
 
 if (!urlOptions.overlay) {
   completeTwitchAuthRedirect()

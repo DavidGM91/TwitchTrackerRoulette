@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  CloudSyncClient,
+  DEFAULT_CLOUD_WORKER_URL,
+  SessionKeepAlive,
+  applyCloudDeltasToState,
+  applyCloudSnapshotToState,
+  normalizeWorkerUrl,
+} from '../src/cloud-sync.js';
+import {
   decodeCompactPayload,
   decodeCompactPayloadAsync,
   encodeCompactPayload,
@@ -858,4 +866,102 @@ test('optional chat message announcer respects toggles, templates, cooldowns, an
   assert.equal(revokeCalls.length, 2);
   assert.ok(revokeCalls.some((c) => c.body.includes('token=ref-tok-888')));
   assert.ok(revokeCalls.some((c) => c.body.includes('token=acc-tok-999')));
+});
+
+test('CloudSyncClient coalesces deltas, applies live updates, manages Web Lock keep-alive, and parses room URLs', async () => {
+  assert.equal(normalizeWorkerUrl(''), DEFAULT_CLOUD_WORKER_URL);
+  assert.equal(normalizeWorkerUrl('https://my-worker.example.workers.dev/'), 'https://my-worker.example.workers.dev');
+  assert.equal(normalizeWorkerUrl('ftp://bad.example'), '');
+
+  const cloudUrlOpts = parseUrlOptions('?overlay=1&room=abc-123&k=read-secret&w=https%3A%2F%2Fcustom.workers.dev');
+  assert.equal(cloudUrlOpts.cloudRoom, 'abc-123');
+  assert.equal(cloudUrlOpts.cloudKey, 'read-secret');
+  assert.equal(cloudUrlOpts.cloudWorkerUrl, 'https://custom.workers.dev');
+
+  // Verify Web Lock keep-alive acquisition and release
+  let releaseCalled = false;
+  const mockNav = {
+    locks: {
+      request(_name, _opts, cb) {
+        const lockPromise = cb({});
+        assert.ok(lockPromise instanceof Promise);
+        return lockPromise.then(() => {
+          releaseCalled = true;
+        });
+      },
+    },
+  };
+  const ka = new SessionKeepAlive(mockNav);
+  ka.setActive(true);
+  assert.equal(ka.active, true);
+  ka.setActive(false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(releaseCalled, true);
+
+  // Verify snapshot & delta application helpers
+  const targetState = createDefaultState();
+  applyCloudSnapshotToState(targetState, {
+    settings: { channel: 'Selur91', weighted: { subs: false, command: true } },
+    categories: {
+      subs: { alice: { login: 'alice', displayName: 'Alice', amount: 3 } },
+      command: { alice: { login: 'alice', displayName: 'Alice', amount: 5 } },
+    },
+  });
+  assert.equal(targetState.channel, 'selur91');
+  assert.equal(targetState.weighted.subs, false);
+  assert.equal(targetState.weighted.command, true);
+  assert.equal(targetState.categories.subs.alice.amount, 3);
+  assert.equal(targetState.categories.command.alice.amount, 1);
+
+  applyCloudDeltasToState(targetState, [
+    { category: 'subs', login: 'alice', displayName: 'Alice', mode: 'add', amount: 2 },
+    { category: 'bits', login: 'bob', displayName: 'Bob', mode: 'set', amount: 250 },
+    { category: 'subs', login: 'alice', mode: 'remove' },
+  ]);
+  assert.equal(targetState.categories.subs.alice, undefined);
+  assert.equal(targetState.categories.bits.bob.amount, 250);
+
+  // Verify WebSocket batch coalescing inside CloudSyncClient
+  const sentFrames = [];
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.listeners = new Map();
+      queueMicrotask(() => {
+        for (const fn of this.listeners.get('open') || []) fn({});
+      });
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    send(data) {
+      sentFrames.push(data);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  const client = new CloudSyncClient({
+    WebSocketCtor: MockWebSocket,
+    batchWindowMs: 25,
+    pingIntervalMs: 60_000,
+  });
+  client.connect({ roomId: 'room-1', key: 'write-1', role: 'writer' });
+  await new Promise((r) => setTimeout(r, 20));
+
+  client.enqueueDelta({ category: 'viewtime', login: 'viewer1', displayName: 'Viewer1', mode: 'add', amount: 10 });
+  client.enqueueDelta({ category: 'viewtime', login: 'viewer1', displayName: 'Viewer1', mode: 'add', amount: 15 });
+  await new Promise((r) => setTimeout(r, 60));
+
+  const deltaMsg = sentFrames
+    .filter((f) => f !== 'ping')
+    .map((f) => JSON.parse(f))
+    .find((m) => m.type === 'apply_deltas');
+  assert.ok(deltaMsg);
+  assert.equal(deltaMsg.ops.length, 1);
+  assert.equal(deltaMsg.ops[0].amount, 25);
+  client.disconnect({ emitStatus: false });
 });

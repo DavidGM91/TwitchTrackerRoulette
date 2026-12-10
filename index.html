@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://irc-ws.chat.twitch.tv https://id.twitch.tv https://api.twitch.tv; img-src 'self' data:; object-src 'none'; base-uri 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://irc-ws.chat.twitch.tv https://id.twitch.tv https://api.twitch.tv https://*.workers.dev wss://*.workers.dev; img-src 'self' data:; object-src 'none'; base-uri 'self'">
   <title>Twitch Tracker Roulette — Live Event Tracker</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -614,6 +614,50 @@
       </section>
     </div>
 
+    <section class="tools-section" id="cloud-sync-section" aria-label="Cloud Live OBS Sync">
+      <details class="tools-disclosure" id="cloud-sync-disclosure">
+        <summary>
+          <span>Cloud Live OBS Sync (Optional — No URL Tokens)</span>
+          <span id="cloud-sync-pill" class="status-pill status-pill-muted">Local-Only</span>
+        </summary>
+        <div class="tools-grid">
+          <div class="panel-box">
+            <h3>Live Webpage &harr; OBS Sync</h3>
+            <p class="field-hint">
+              Creates a Cloudflare SQLite room so OBS Browser Sources stay synced live with this page—no re-copying URLs, no 6.3 KB cookie cap, and no Twitch OAuth tokens inside OBS URLs.
+            </p>
+            <div class="sim-buttons">
+              <button type="button" id="cloud-connect-btn" class="btn btn-primary">Enable Cloud OBS Sync</button>
+              <button type="button" id="cloud-sync-import-btn" class="btn btn-secondary" hidden>Push Local Data to Cloud</button>
+              <button type="button" id="cloud-rotate-key-btn" class="btn btn-ghost" hidden>Rotate OBS Key</button>
+              <button type="button" id="cloud-disconnect-btn" class="btn btn-ghost" hidden>Disable Cloud Sync</button>
+            </div>
+            <p id="cloud-sync-status" class="field-hint" role="status"></p>
+
+            <details class="advanced-auth-details">
+              <summary>Advanced: Custom Worker URL</summary>
+              <div class="options-stack">
+                <div class="field-group">
+                  <label for="cloud-worker-url-input" class="field-label">Cloudflare Worker URL (optional self-host override)</label>
+                  <input id="cloud-worker-url-input" type="url" placeholder="https://twitch-tracker-sync.davidgm91.workers.dev" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="panel-box">
+            <h3>Keep Helper Tab Awake</h3>
+            <p id="cloud-keepalive-status" class="field-hint"></p>
+            <ol class="obs-steps">
+              <li>Keep this tab open during your stream so Twitch chat events sync live and OBS spin alerts post to chat.</li>
+              <li>Pin this tab and add <code>davidgm91.github.io</code> under <strong>Always keep these sites active</strong> in Chrome/Edge Memory Saver settings (or open it inside an <strong>OBS Custom Browser Dock</strong>).</li>
+              <li>When Cloud Sync is active, <strong>Copy OBS URL</strong> automatically uses your live Cloud Room link instead of static snapshots.</li>
+            </ol>
+          </div>
+        </div>
+      </details>
+    </section>
+
     <section class="tools-section" id="chat-announcements-section" aria-label="Twitch Chat Announcements">
       <details class="tools-disclosure" id="chat-announcements-disclosure">
         <summary>
@@ -850,7 +894,7 @@
         <li>In OBS Studio or Streamlabs Desktop, add a <strong>Browser</strong> source and paste the URL above (e.g. <code>900×900</code> for Roulette, <code>1200×650</code> for Tracker).</li>
         <li>To click the center <strong>ROLL</strong> button inside OBS, right-click the Browser source and choose <strong>Interact</strong>.</li>
         <li>Enable <strong>Control audio via OBS</strong> in source properties if you want wheel sound effects routed into your mixer.</li>
-        <li>To let the OBS Roulette source post optional chat messages when using this dashboard in Chrome/Edge, check <strong>Include Twitch chat login in OBS URL</strong> before copying the URL (kept in <code>#hash</code> only, never sent to servers)—or add the tracker once as an <strong>OBS Custom Browser Dock</strong> and click <strong>Sign In with Twitch</strong> inside OBS.</li>
+        <li>To keep OBS live-synced and post optional chat messages without tokens in URLs, turn on <strong>Cloud Live OBS Sync</strong> on the dashboard before copying the URL (keep the dashboard tab open)—or use <strong>Include Twitch chat login in OBS URL</strong> / an <strong>OBS Custom Browser Dock</strong>.</li>
       </ol>
     </div>
 

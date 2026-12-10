@@ -332,7 +332,7 @@ export class RouletteWheelController {
       this.highlightLogin = winner.login;
       this.draw();
       const result = { winner, probability };
-      this.onSpinComplete(result);
+      queueMicrotask(() => this.onSpinComplete(result));
       return result;
     }
 
